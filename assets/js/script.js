@@ -47,7 +47,7 @@ function syncCatalogView() {
     : category ? categoryName || "Todos los productos" : homeCatalogHeading.products_title;
   document.querySelector("[data-search-input]").value = searchTerm;
   document.querySelectorAll("[data-filter]").forEach(button =>
-    button.classList.toggle("active", button.dataset.filter === activeFilter)
+    button.classList.toggle("active", button.dataset.filter === category)
   );
 }
 
@@ -447,7 +447,7 @@ async function loadStoreData() {
       document.querySelector("[data-search-input]").placeholder =
         categoryNames.length ? `Buscar ${categoryNames.slice(0, 3).join(", ")}${categoryNames.length > 3 ? "..." : ""}` : "Buscar productos...";
       document.querySelector("[data-category-filters]").innerHTML =
-        `<button class="active" data-filter="todos">Todo</button>` +
+        `<button data-filter="todos">Todo</button>` +
         categories.map(category => `<button data-filter="${escapeHtml(category.id)}">${escapeHtml(category.name)}</button>`).join("");
       document.querySelectorAll("[data-filter]").forEach(button =>
         button.addEventListener("click", () => setFilter(button.dataset.filter))
