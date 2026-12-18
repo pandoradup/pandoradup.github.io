@@ -199,7 +199,6 @@ function normalizeStoreProduct(product) {
     size_stock: sizeStock,
     available_size_stock: availableSizeStock,
     stock: availableStock,
-    old: product.old_price,
     image: product.image_url
   };
 }
@@ -256,12 +255,12 @@ function renderProducts() {
           ? `<span class="product-stock-ribbon">SIN STOCK</span>`
           : availableStock <= 2
             ? `<span class="product-badge low-stock">¡QUEDAN POCOS!</span>`
-            : product.badge ? `<span class="product-badge">${product.badge}</span>` : ""}
+            : ""}
         ${availableStock > 0 ? `<button class="quick-add" data-add="${product.id}">AGREGAR A LA BOLSA +</button>` : ""}
       </div>
       <div class="product-info" data-product-open="${product.id}">
         <h3>${escapeHtml(product.name)}</h3>
-        <div class="product-price">${product.old ? `<del>${money(product.old)}</del>` : ""}${window.PaymentPrices.priceMarkup(product.price, money)}</div>
+        <div class="product-price">${window.PaymentPrices.priceMarkup(product.price, money)}</div>
       </div>
     </article>`;
   }).join("");
@@ -289,7 +288,7 @@ function openProductDetail(product) {
   document.querySelector("[data-product-detail-name]").textContent = product.name;
   document.querySelector("[data-product-detail-category]").textContent = product.category;
   document.querySelector("[data-product-detail-price]").innerHTML =
-    `${product.old ? `<del>${money(product.old)}</del>` : ""}${window.PaymentPrices.priceMarkup(product.price, money)}`;
+    `${window.PaymentPrices.priceMarkup(product.price, money)}`;
   document.querySelector("[data-product-plans]").open = false;
   document.querySelector("[data-product-plan-list]").innerHTML = [1, 2, 3]
     .map(count => `<li>${window.PaymentPrices.planLabel(product.price, count)}</li>`).join("");
@@ -554,7 +553,6 @@ function updateCart() {
       aria-label="Ver detalle de ${escapeHtml(item.name)}">
       <img src="${escapeHtml(item.image || item.image_url)}" alt="${escapeHtml(item.name)}">
       <div class="cart-item-info">
-        ${item.badge ? `<span class="cart-item-badge">${escapeHtml(item.badge)}</span>` : ""}
         <h4>${escapeHtml(item.name)}</h4>
         <p>${escapeHtml(item.category || "Accesorios")}${item.size ? ` · Talle ${escapeHtml(item.size)}` : ""}</p>
         <button class="remove-item" type="button" data-remove-product="${escapeHtml(item.cartKey)}" aria-label="Eliminar ${escapeHtml(item.name)}">

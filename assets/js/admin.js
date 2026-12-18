@@ -534,9 +534,7 @@ function openProduct(product = null) {
   form.elements.name.value = product?.name || "";
   form.elements.category.value = product?.category || defaultCategory;
   form.elements.product_type.value = product?.product_type || "charm";
-  form.elements.badge.value = product?.badge || "";
   form.elements.price.value = product?.price || "";
-  form.elements.old_price.value = product?.old_price || "";
   form.elements.stock.value = product?.stock ?? 0;
   fillSizeStockFields(product);
   form.elements.image_url.value = product?.image_url || "";
@@ -1082,9 +1080,7 @@ $("[data-product-form]").addEventListener("submit", async event => {
     const record = {
       name: form.elements.name.value.trim(),
       category: form.elements.category.value,
-      badge: form.elements.badge.value.trim() || null,
       price: Number(form.elements.price.value),
-      old_price: form.elements.old_price.value ? Number(form.elements.old_price.value) : null,
       stock: productType === "composite" ? 0 : usesSizes ? sizeStockTotal({ size_stock: sizeStock }) : Number(form.elements.stock.value),
       size_stock: sizeStock,
       product_type: storedProductType,
