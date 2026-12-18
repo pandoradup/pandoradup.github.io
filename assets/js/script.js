@@ -449,17 +449,6 @@ async function loadStoreData() {
       document.querySelector("[data-category-filters]").innerHTML =
         `<button class="active" data-filter="todos">Todo</button>` +
         categories.map(category => `<button data-filter="${escapeHtml(category.id)}">${escapeHtml(category.name)}</button>`).join("");
-      document.querySelector("[data-store-categories]").innerHTML = categories.map(category => {
-        const imageUrl = category.image_url || contentValues[`category_${category.id}_image`] || "";
-        return `
-          <a href="index.html?category=${encodeURIComponent(category.id)}" data-filter-link="${escapeHtml(category.id)}" class="category"
-            ${imageUrl ? `data-background-src="${escapeHtml(imageUrl)}"` : ""}>
-            <span>${escapeHtml(category.name)}</span>
-          </a>`;
-      }).join("");
-      document.querySelectorAll("[data-store-categories] [data-background-src]").forEach(element =>
-        setStoreBackground(element, element.dataset.backgroundSrc)
-      );
       document.querySelectorAll("[data-filter]").forEach(button =>
         button.addEventListener("click", () => setFilter(button.dataset.filter))
       );
@@ -490,15 +479,6 @@ function moveCarousel(direction) {
 document.querySelector("[data-carousel-prev]").addEventListener("click", () => moveCarousel(-1));
 document.querySelector("[data-carousel-next]").addEventListener("click", () => moveCarousel(1));
 
-function moveCategoryCarousel(direction) {
-  const categoryGrid = document.querySelector("[data-store-categories]");
-  const category = categoryGrid.querySelector(".category");
-  const distance = category ? category.getBoundingClientRect().width + 18 : categoryGrid.clientWidth * 0.8;
-  categoryGrid.scrollBy({ left: direction * distance, behavior: "smooth" });
-}
-
-document.querySelector("[data-category-prev]").addEventListener("click", () => moveCategoryCarousel(-1));
-document.querySelector("[data-category-next]").addEventListener("click", () => moveCategoryCarousel(1));
 
 function movePromotionCarousel(direction) {
   const promotionGrid = document.querySelector("[data-store-promotions]");

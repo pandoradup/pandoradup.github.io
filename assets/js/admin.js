@@ -18,11 +18,10 @@ let supabase;
 let products = [];
 let orders = [];
 let categories = [];
-let categoriesHaveImageColumn = true;
 let promotions = [];
 let promotionRequirementsDirty = false;
 const editedImages = new WeakMap();
-let editedGalleryFiles = [];
+let galleryItems = [];
 let galleryEditQueue = [];
 let cropState = null;
 const PRODUCT_SIZES = window.PRODUCT_SIZES;
@@ -268,66 +267,16 @@ async function loadProducts() {
 }
 
 function renderCategories() {
-  $("[data-category-list]").innerHTML = categories.map(category => `
-    <article class="admin-product ${category.image_url ? "" : "no-image"}">
-      ${category.image_url
-        ? `<img src="${escapeHtml(category.image_url)}" alt="Foto de ${escapeHtml(category.name)}">`
-        : ""}
-      <div><h3>${escapeHtml(category.name)}</h3><p>${escapeHtml(category.id)} · Orden ${category.sort_order}</p></div>
-      <span class="status ${category.published ? "" : "draft"}">${category.published ? "Publicada" : "Oculta"}</span>
-      <div class="category-actions">
-        <button type="button" data-edit-category="${escapeHtml(category.id)}">EDITAR</button>
-        <button class="delete-category" type="button" data-delete-category="${escapeHtml(category.id)}">ELIMINAR</button>
-      </div>
-    </article>`).join("");
   const select = $("[data-product-form]").elements.category;
   select.innerHTML = categories.map(category =>
     `<option value="${escapeHtml(category.id)}">${escapeHtml(category.name)}</option>`).join("");
 }
 
 async function loadCategories() {
-  const [{ data, error }, { data: categoryImages, error: imagesError }] = await Promise.all([
-    supabase.from("categories").select("*").order("sort_order"),
-    supabase.from("site_content").select("key,value").like("key", "category_%_image")
-  ]);
+  const { data, error } = await supabase.from("categories").select("id,name").order("sort_order");
   if (error) throw error;
-  if (imagesError) throw imagesError;
-  categoriesHaveImageColumn = !data?.length ||
-    Object.prototype.hasOwnProperty.call(data[0], "image_url");
-  const imageValues = Object.fromEntries((categoryImages || []).map(item => [item.key, item.value]));
-  categories = (data || []).map(category => ({
-    ...category,
-    image_url: category.image_url || imageValues[`category_${category.id}_image`] || null
-  }));
+  categories = data || [];
   renderCategories();
-}
-
-function resetCategoryForm() {
-  const form = $("[data-category-form]");
-  clearPendingImage(form.elements.image);
-  form.reset();
-  form.elements.original_id.value = "";
-  form.elements.image_url.value = "";
-  form.elements.published.checked = true;
-  $("[data-category-image-preview]").innerHTML = "";
-  $("[data-category-form-title]").textContent = "Categorías";
-  $("[data-cancel-category]").classList.add("hidden");
-}
-
-function categoryIdFromName(name) {
-  const base = name.normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "") || "categoria";
-  let id = base;
-  let suffix = 2;
-  while (categories.some(category => String(category.id) === id)) {
-    id = `${base}-${suffix}`;
-    suffix += 1;
-  }
-  return id;
 }
 
 async function loadContent() {
@@ -459,19 +408,24 @@ function updatePhotoPreview(field) {
 function renderProductPhotoPreviews() {
   const form = $("[data-product-form]");
   const mainUrl = form.elements.image_url.value;
-  const galleryUrls = JSON.parse(form.elements.gallery_urls.value || "[]");
+
   $("[data-main-image-preview]").innerHTML = mainUrl ? `
     <article class="product-photo-thumbnail">
       <img src="${escapeHtml(mainUrl)}" alt="Foto principal actual">
       <button type="button" data-remove-main-image>ELIMINAR</button>
     </article>` : `<p class="photo-preview-empty">No hay una foto principal guardada.</p>`;
-  $("[data-gallery-preview]").innerHTML = galleryUrls.length ? galleryUrls.map((url, index) => `
+  renderGalleryPreview();
+}
+
+function renderGalleryPreview() {
+  $("[data-gallery-preview]").innerHTML = galleryItems.length ? galleryItems.map(({ url, file }, index) => `
     <article class="product-photo-thumbnail">
       <img src="${escapeHtml(url)}" alt="Foto adicional ${index + 1}">
       <span class="photo-order-label">${index === 0 ? "SEGUNDA IMAGEN" : `FOTO ${index + 2}`}</span>
+      ${file ? `<button type="button" data-readjust-gallery="${index}">AJUSTAR FOTO</button>` : ""}
       <div class="photo-order-actions">
         <button type="button" data-move-gallery-image="${index}" data-direction="-1" ${index === 0 ? "disabled" : ""} aria-label="Mover foto a la izquierda">←</button>
-        <button type="button" data-move-gallery-image="${index}" data-direction="1" ${index === galleryUrls.length - 1 ? "disabled" : ""} aria-label="Mover foto a la derecha">→</button>
+        <button type="button" data-move-gallery-image="${index}" data-direction="1" ${index === galleryItems.length - 1 ? "disabled" : ""} aria-label="Mover foto a la derecha">→</button>
         <button type="button" data-remove-gallery-image="${index}">ELIMINAR</button>
       </div>
     </article>`).join("") : `<p class="photo-preview-empty">No hay fotos adicionales guardadas.</p>`;
@@ -483,9 +437,7 @@ function destinationFrame(url, type, label) {
 
 function renderPendingUploadPreview(input, file = null) {
   const url = file ? URL.createObjectURL(file) : "";
-  if (input.closest("[data-category-form]")) {
-    $("[data-category-image-preview]").innerHTML = destinationFrame(url || input.form.elements.image_url.value, "category", "ASÍ SE VERÁ EN CATEGORÍAS") + (file ? `<button class="adjust-upload-button" type="button" data-readjust-image>AJUSTAR FOTO</button>` : "");
-  } else if (input.name === "promotion_image") {
+  if (input.name === "promotion_image") {
     $("[data-promotion-image-preview]").innerHTML = destinationFrame(url || input.form.elements.promotion_image_url.value, "promotion", "ASÍ SE VERÁ EN PROMOCIONES") + (file ? `<button class="adjust-upload-button" type="button" data-readjust-image>AJUSTAR FOTO</button>` : "");
   } else if (input.name === "image" && url) {
     $("[data-main-image-preview]").innerHTML = `<article class="product-photo-thumbnail"><img src="${escapeHtml(url)}" alt="Vista previa de la foto principal"><span class="photo-order-label">ASÍ SE VERÁ</span><button class="adjust-upload-button" type="button" data-readjust-image>AJUSTAR FOTO</button></article>`;
@@ -504,10 +456,26 @@ function renderPendingUploadPreview(input, file = null) {
   }
 }
 
-function renderPendingGalleryPreview() {
-  if (!editedGalleryFiles.length) return;
-  $("[data-gallery-preview]").innerHTML = editedGalleryFiles.map((file, index) => `
-    <article class="product-photo-thumbnail"><img src="${escapeHtml(URL.createObjectURL(file))}" alt="Vista previa de foto adicional ${index + 1}"><span class="photo-order-label">${index === 0 ? "SEGUNDA IMAGEN" : `FOTO ${index + 2}`}</span><button class="adjust-upload-button" type="button" data-readjust-gallery="${index}">AJUSTAR FOTO</button></article>`).join("");
+function resetGallery(urls = []) {
+  for (const item of galleryItems) {
+    if (item.file) URL.revokeObjectURL(item.url);
+  }
+  galleryItems = urls.map(url => ({ url }));
+  galleryEditQueue = [];
+}
+
+function confirmGalleryPhoto(file, original, index) {
+  const item = { file, original, url: URL.createObjectURL(file) };
+  if (index === null) galleryItems.push(item);
+  else {
+    URL.revokeObjectURL(galleryItems[index].url);
+    galleryItems[index] = item;
+  }
+  renderGalleryPreview();
+}
+
+function uploadGallery() {
+  return Promise.all(galleryItems.map(item => item.file ? uploadImage(item.file) : item.url));
 }
 
 function clearPendingImage(input) {
@@ -527,8 +495,7 @@ function openProduct(product = null) {
   clearPendingImage(form.elements.image);
   clearPendingImage(form.elements.gallery);
   form.reset();
-  editedGalleryFiles = [];
-  galleryEditQueue = [];
+  resetGallery(product?.gallery_urls || []);
   const defaultCategory = categories[0]?.id || form.elements.category.options[0]?.value || "";
   form.elements.id.value = product?.id || "";
   form.elements.name.value = product?.name || "";
@@ -538,7 +505,7 @@ function openProduct(product = null) {
   form.elements.stock.value = product?.stock ?? 0;
   fillSizeStockFields(product);
   form.elements.image_url.value = product?.image_url || "";
-  form.elements.gallery_urls.value = JSON.stringify(product?.gallery_urls || []);
+
   renderProductPhotoPreviews();
   form.elements.published.checked = product?.published ?? true;
   renderComponentRows(product?.components || []);
@@ -570,18 +537,17 @@ $("[data-gallery-preview]").addEventListener("click", event => {
   const removeButton = event.target.closest("[data-remove-gallery-image]");
   const moveButton = event.target.closest("[data-move-gallery-image]");
   if (!removeButton && !moveButton) return;
-  const form = $("[data-product-form]");
-  const galleryUrls = JSON.parse(form.elements.gallery_urls.value || "[]");
+
   if (removeButton) {
-    galleryUrls.splice(Number(removeButton.dataset.removeGalleryImage), 1);
+    const [removed] = galleryItems.splice(Number(removeButton.dataset.removeGalleryImage), 1);
+    if (removed.file) URL.revokeObjectURL(removed.url);
   } else {
     const from = Number(moveButton.dataset.moveGalleryImage);
     const to = from + Number(moveButton.dataset.direction);
-    if (to < 0 || to >= galleryUrls.length) return;
-    [galleryUrls[from], galleryUrls[to]] = [galleryUrls[to], galleryUrls[from]];
+    if (to < 0 || to >= galleryItems.length) return;
+    [galleryItems[from], galleryItems[to]] = [galleryItems[to], galleryItems[from]];
   }
-  form.elements.gallery_urls.value = JSON.stringify(galleryUrls);
-  renderProductPhotoPreviews();
+  renderGalleryPreview();
 });
 
 function componentOptions(selectedId = "") {
@@ -626,8 +592,7 @@ function closeProduct() {
   const form = $("[data-product-form]");
   clearPendingImage(form.elements.image);
   clearPendingImage(form.elements.gallery);
-  editedGalleryFiles = [];
-  galleryEditQueue = [];
+  resetGallery();
   $("[data-product-modal]").classList.add("hidden");
 }
 
@@ -647,7 +612,6 @@ function cropConfig(input) {
   if (input.name === "editorial_main_image_file") return { ratio: 0.82, label: "Editorial principal" };
   if (input.name === "editorial_small_image_file") return { ratio: 1.5, label: "Editorial secundaria" };
   if (input.name === "promotion_image") return { ratio: 2.4, label: "Tarjeta de promoción" };
-  if (input.closest("[data-category-form]")) return { ratio: 0.58, label: "Tarjeta de categoría" };
   if (input.name === "gallery") return { ratio: 0.78, label: "Galería de producto · tarjeta de catálogo" };
   return { ratio: 0.78, label: "Producto · tarjeta de catálogo" };
 }
@@ -688,7 +652,7 @@ function closeImageEditor(resetInput = false) {
   if (resetInput && cropState?.input) {
     cropState.input.value = "";
     if (cropState.input.name === "gallery") {
-      editedGalleryFiles = [];
+
       galleryEditQueue = [];
     }
   }
@@ -707,6 +671,7 @@ function openImageEditor(input, file, galleryIndex = null) {
       input,
       image,
       objectUrl,
+      original: file,
       galleryIndex,
       ratio: config.ratio
     };
@@ -730,10 +695,10 @@ document.querySelectorAll('input[type="file"][accept*="image"]').forEach(input =
     const files = [...input.files];
     if (!files.length) return;
     if (input.name === "gallery") {
-      editedGalleryFiles = [];
-      galleryEditQueue = files.slice(1).map((file, index) => ({ file, index: index + 1 }));
+      galleryEditQueue = files.slice(1);
+      input.value = "";
     }
-    openImageEditor(input, files[0], input.name === "gallery" ? 0 : null);
+    openImageEditor(input, files[0]);
   });
 });
 document.querySelectorAll(".photo-field").forEach(field => {
@@ -748,11 +713,12 @@ document.querySelectorAll("[data-image-cancel]")
   .forEach(button => button.addEventListener("click", () => closeImageEditor(true)));
 $("[data-image-apply]").addEventListener("click", () => {
   if (!cropState) return;
-  const { input } = cropState;
+  const current = cropState;
+  const { input } = current;
   $("[data-crop-canvas]").toBlob(blob => {
-    if (!blob) return;
+    if (!blob || cropState !== current) return;
     const file = new File([blob], `${crypto.randomUUID()}.webp`, { type: "image/webp" });
-    editedImages.set(input, file);
+    if (input.name !== "gallery") editedImages.set(input, file);
     input.closest("label").classList.add("image-ready");
     const photoField = input.closest(".photo-field");
     if (photoField) {
@@ -761,14 +727,13 @@ $("[data-image-apply]").addEventListener("click", () => {
       updatePhotoPreview(photoField);
     }
     if (input.name === "gallery") {
-      editedGalleryFiles[cropState.galleryIndex] = file;
+      confirmGalleryPhoto(file, current.original, current.galleryIndex);
       if (galleryEditQueue.length) {
         const next = galleryEditQueue.shift();
         closeImageEditor();
-        openImageEditor(input, next.file, next.index);
+        openImageEditor(input, next);
         return;
       }
-      renderPendingGalleryPreview();
     } else {
       renderPendingUploadPreview(input, file);
     }
@@ -781,7 +746,7 @@ document.addEventListener("click", event => {
   if (galleryButton) {
     const input = $("[data-product-form]").elements.gallery;
     const index = Number(galleryButton.dataset.readjustGallery);
-    const original = input.files[index];
+    const original = galleryItems[index]?.original;
     if (original) openImageEditor(input, original, index);
     return;
   }
@@ -789,7 +754,6 @@ document.addEventListener("click", event => {
   if (!button) return;
   const field = button.closest(".photo-field");
   const input = field?.querySelector('input[type="file"]')
-    || button.closest("[data-category-form]")?.elements.image
     || button.closest("[data-promotion-form]")?.elements.promotion_image
     || $("[data-product-form]").elements.image;
   const original = input?.files[0];
@@ -835,7 +799,6 @@ async function loadDashboardData() {
   const contentReady = loadContent();
   const results = await Promise.allSettled([
     unlock(ordersReady, ["orders"]),
-    unlock(categoriesReady, ["categories"]),
     unlock(Promise.all([productsReady, categoriesReady]), ["products"]),
     unlock(contentReady, ["content"]),
     unlock(Promise.all([productsReady, categoriesReady, contentReady]), ["promotions"])
@@ -937,99 +900,6 @@ $("[data-component-list]").addEventListener("click", event => {
   if (button) button.closest(".component-row").remove();
 });
 
-$("[data-category-form]").addEventListener("submit", async event => {
-  event.preventDefault();
-  const form = event.currentTarget;
-  message("[data-category-message]", "Guardando...");
-  try {
-    let imageUrl = form.elements.image_url.value;
-    const categoryImage = editedImages.get(form.elements.image) || form.elements.image.files[0];
-    if (categoryImage) imageUrl = await uploadImage(categoryImage, "site");
-    const name = form.elements.name.value.trim();
-    const originalId = form.elements.original_id.value;
-    const record = {
-      id: originalId || categoryIdFromName(name),
-      name,
-      sort_order: Number(form.elements.sort_order.value),
-      published: form.elements.published.checked
-    };
-    if (categoriesHaveImageColumn) record.image_url = imageUrl || null;
-    const query = originalId
-      ? supabase.from("categories").update(record).eq("id", originalId)
-      : supabase.from("categories").insert(record);
-    const { data, error } = await query.select("id").single();
-    if (error) throw error;
-    if (!data) throw new Error("La categoría no pudo guardarse. Actualizá la lista e intentá nuevamente.");
-    if (imageUrl) {
-      const { error: imageError } = await supabase.from("site_content").upsert({
-        key: `category_${record.id}_image`,
-        value: imageUrl,
-        updated_at: new Date().toISOString()
-      });
-      if (imageError) throw imageError;
-    }
-    resetCategoryForm();
-    await Promise.all([loadCategories(), loadProducts()]);
-    localStorage.setItem("pandoraMenuUpdatedAt", String(Date.now()));
-    message("[data-category-message]", originalId ? "Categoría actualizada." : "Categoría creada.");
-  } catch (error) {
-    message("[data-category-message]", error.message, true);
-  }
-});
-
-$("[data-category-list]").addEventListener("click", event => {
-  const editButton = event.target.closest("[data-edit-category]");
-  const deleteButton = event.target.closest("[data-delete-category]");
-  if (deleteButton) {
-    deleteCategory(deleteButton.dataset.deleteCategory);
-    return;
-  }
-  if (!editButton) return;
-  const categoryId = String(editButton.dataset.editCategory);
-  const category = categories.find(item => String(item.id) === categoryId);
-  if (!category) {
-    message("[data-category-message]", "No se encontró la categoría. La lista se actualizará.", true);
-    loadCategories().catch(error => message("[data-category-message]", error.message, true));
-    return;
-  }
-  const form = $("[data-category-form]");
-  clearPendingImage(form.elements.image);
-  form.elements.original_id.value = String(category.id);
-  form.elements.name.value = category.name;
-  form.elements.image_url.value = category.image_url || "";
-  renderPendingUploadPreview(form.elements.image);
-  form.elements.sort_order.value = category.sort_order;
-  form.elements.published.checked = category.published;
-  $("[data-category-form-title]").textContent = `Editar ${category.name}`;
-  $("[data-cancel-category]").classList.remove("hidden");
-  message("[data-category-message]", `Estás editando la categoría ${category.name}.`);
-  form.scrollIntoView({ behavior: "smooth", block: "start" });
-  setTimeout(() => form.elements.name.focus(), 450);
-});
-
-$("[data-cancel-category]").addEventListener("click", () => {
-  resetCategoryForm();
-  message("[data-category-message]", "");
-});
-
-async function deleteCategory(categoryId) {
-  const category = categories.find(item => String(item.id) === String(categoryId));
-  if (!category || !confirm(`¿Querés eliminar la categoría “${category.name}”?`)) return;
-  message("[data-category-message]", "Eliminando...");
-  const { error } = await supabase.from("categories").delete().eq("id", category.id);
-  if (error) {
-    const text = error.code === "23503"
-      ? "No se puede eliminar porque tiene productos asociados. Cambiá esos productos de categoría primero."
-      : error.message;
-    message("[data-category-message]", text, true);
-    return;
-  }
-  if ($("[data-category-form]").elements.original_id.value === String(category.id)) resetCategoryForm();
-  await loadCategories();
-  localStorage.setItem("pandoraMenuUpdatedAt", String(Date.now()));
-  message("[data-category-message]", "Categoría eliminada.");
-}
-
 $("[data-product-form]").addEventListener("submit", async event => {
   event.preventDefault();
   message("[data-product-message]", "Guardando...");
@@ -1070,13 +940,7 @@ $("[data-product-form]").addEventListener("submit", async event => {
     const productImage = editedImages.get(form.elements.image) || form.elements.image.files[0];
     if (productImage) imageUrl = await uploadImage(productImage);
     if (!imageUrl) throw new Error("Subí una foto o ingresá la URL de una imagen.");
-    let galleryUrls = JSON.parse(form.elements.gallery_urls.value || "[]");
-    if (editedGalleryFiles.length || form.elements.gallery.files.length) {
-      const uploadedGallery = await Promise.all(
-        (editedGalleryFiles.length ? editedGalleryFiles : [...form.elements.gallery.files]).map(file => uploadImage(file))
-      );
-      galleryUrls = [...galleryUrls, ...uploadedGallery];
-    }
+    const galleryUrls = await uploadGallery();
     const record = {
       name: form.elements.name.value.trim(),
       category: form.elements.category.value,

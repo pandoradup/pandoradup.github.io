@@ -20,7 +20,7 @@
   <link rel="modulepreload" href="assets/js/supabase-client.js">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="assets/css/admin.css?v=20261114-6">
+  <link rel="stylesheet" href="assets/css/admin.css?v=20261218-3">
 </head>
 <body>
   <main class="admin-shell">
@@ -57,7 +57,6 @@
       <nav class="admin-tabs" aria-label="Secciones del panel">
         <button class="active" type="button" data-tab="orders">Pedidos</button>
         <button type="button" data-tab="products">Productos</button>
-        <button type="button" data-tab="categories">Categorías</button>
         <button type="button" data-tab="promotions">Promociones</button>
         <button type="button" data-tab="content">Textos y fotos</button>
       </nav>
@@ -89,27 +88,6 @@
         </div>
         <div class="product-admin-list" data-product-list></div>
         <p class="empty-admin hidden" data-products-empty>No hay productos cargados.</p>
-      </div>
-
-      <div class="tab-panel hidden" data-panel="categories">
-          <div class="panel-heading"><div><p class="eyebrow">CATÁLOGO</p><h2 data-category-form-title>Categorías</h2></div></div>
-        <form class="content-form category-form" data-category-form>
-          <input name="original_id" type="hidden">
-          <div class="form-grid">
-            <label>Nombre visible<input name="name" required></label>
-            <label>Orden<input name="sort_order" type="number" min="0" value="0" required></label>
-            <label>Foto de la categoría<input name="image" type="file" accept="image/jpeg,image/png,image/webp"></label>
-            <input name="image_url" type="hidden">
-            <div class="upload-destination-preview" data-category-image-preview></div>
-            <label class="check-field"><input name="published" type="checkbox" checked> Publicada</label>
-          </div>
-          <div class="category-form-actions">
-            <button type="submit">GUARDAR CATEGORÍA</button>
-            <button class="secondary-action hidden" type="button" data-cancel-category>CANCELAR EDICIÓN</button>
-          </div>
-          <p class="form-message" data-category-message></p>
-        </form>
-        <div class="category-admin-list" data-category-list></div>
       </div>
 
       <div class="tab-panel hidden" data-panel="promotions">
@@ -186,14 +164,6 @@
               <label>Subtítulo superior<input name="products_kicker" value="NUESTROS ELEGIDOS" required></label>
               <label>Título<input name="products_title" value="Elegidos para vos" required></label>
               <button type="submit">GUARDAR NOVEDADES</button><p class="form-message" data-content-message></p>
-            </form>
-          </details>
-          <details class="settings-accordion">
-            <summary>Categorías</summary>
-            <form class="content-form" data-content-section-form>
-              <label>Subtítulo superior<input name="categories_kicker" value="ENCONTRÁ TU ESTILO" required></label>
-              <label>Título<input name="categories_title" value="Comprá por categoría" required></label>
-              <button type="submit">GUARDAR CATEGORÍAS</button><p class="form-message" data-content-message></p>
             </form>
           </details>
           <details class="settings-accordion">
@@ -281,7 +251,6 @@
           <input name="gallery" type="file" accept="image/jpeg,image/png,image/webp" multiple>
           <small>Podés seleccionar varias fotos juntas.</small>
         </label>
-        <input name="gallery_urls" type="hidden">
         <div class="product-gallery-preview" data-gallery-preview></div>
         <label class="check-field"><input name="published" type="checkbox" checked> Producto publicado</label>
         <div class="form-actions">
@@ -319,6 +288,6 @@
 
   <script src="assets/js/product-sizes.js?v=20261114-2"></script>
   <script src="assets/js/payment-prices.js?v=5"></script>
-  <script type="module" src="assets/js/admin.js?v=20261218-2"></script>
+  <script type="module" src="assets/js/admin.js?v=20261218-4"></script>
 </body>
 </html>
