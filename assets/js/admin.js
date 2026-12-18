@@ -55,7 +55,6 @@ function showDashboard(email) {
 }
 
 function renderProducts() {
-  populateIncomingProducts();
   const list = $("[data-product-list]");
   const sortedProducts = [...products].sort((a, b) =>
     String(a.name || "").localeCompare(String(b.name || ""), "es-AR", { sensitivity: "base", numeric: true })
@@ -822,95 +821,6 @@ async function initAdmin() {
   $("[data-login-form] button").disabled = false;
 }
 
-const incomingForm = $("[data-incoming-form]");
-const incomingList = $("[data-incoming-list]");
-const incomingMessage = "[data-incoming-message]";
-
-function updateIncomingSize() {
-  const product = products.find(item => String(item.id) === incomingForm.elements.product_id.value);
-  const sized = product?.product_type === "base";
-  const size = incomingForm.elements.size;
-  $("[data-incoming-size]").classList.toggle("hidden", !sized);
-  size.disabled = !sized;
-  size.required = sized;
-  size.value = "";
-}
-
-async function loadIncomingItems() {
-  const { data, error } = await supabase.from("incoming_items").select("*").eq("status", "pending").order("created_at", { ascending: false }).order("id");
-  if (error) throw error;
-  incomingList.innerHTML = data.map(item => {
-    const product = products.find(product => product.id === item.product_id);
-    return `<article class="incoming-item">
-      <div class="incoming-details">
-        <h3>${escapeHtml(product?.name || "Artículo")}</h3>
-        <p>${item.quantity} ${item.quantity === 1 ? "unidad" : "unidades"}${item.size ? " · " + escapeHtml(item.size) : ""}${item.account ? " · Cuenta: " + escapeHtml(item.account) : ""}</p>
-      </div>
-      <div class="incoming-actions">
-        <button class="primary-action" type="button" data-incoming-action="receive" data-id="${item.id}">RECIBIDO</button>
-          <button class="secondary-action" type="button" data-incoming-action="cancel" data-id="${item.id}">CANCELAR</button>
-      </div>
-    </article>`;
-  }).join("") || '<p class="empty-admin">No hay artículos por recibir.</p>';
-}
-
-function populateIncomingProducts() {
-  const select = incomingForm.elements.product_id;
-  const current = select.value;
-  select.innerHTML = '<option value="">Seleccioná un artículo</option>' + products
-    .filter(product => ["base", "charm"].includes(product.product_type) ||
-      (product.product_type === "simple" && product.category === "packaging"))
-    .map(product => `<option value="${product.id}">${escapeHtml(product.name)}</option>`).join("");
-  select.value = [...select.options].some(option => option.value === current) ? current : "";
-}
-
-incomingForm.elements.size.innerHTML = '<option value="">Seleccioná un talle</option>' + PRODUCT_SIZES
-  .map(size => `<option>${size}</option>`).join("");
-incomingForm.elements.product_id.addEventListener("change", updateIncomingSize);
-
-incomingForm.addEventListener("submit", async event => {
-  event.preventDefault();
-  const values = new FormData(incomingForm);
-  const button = incomingForm.querySelector('[type="submit"]');
-  button.disabled = true;
-  try {
-    const { error } = await supabase.from("incoming_items").insert({
-      product_id: values.get("product_id"),
-      size: values.get("size") || null,
-      quantity: Number(values.get("quantity")),
-      account: values.get("account").trim()
-    });
-    if (error) throw error;
-    incomingForm.reset();
-    updateIncomingSize();
-    await loadIncomingItems();
-    message(incomingMessage, "Artículo registrado.");
-  } catch (error) {
-    message(incomingMessage, error.message, true);
-  } finally {
-    button.disabled = false;
-  }
-});
-
-incomingList.addEventListener("click", async event => {
-  const button = event.target.closest("[data-incoming-action]");
-  if (!button) return;
-  const receive = button.dataset.incomingAction === "receive";
-  const buttons = [...button.parentElement.querySelectorAll("button")];
-  buttons.forEach(button => { button.disabled = true; });
-  try {
-    const { error } = await supabase.rpc("resolve_incoming_item", { p_id: button.dataset.id, p_receive: receive });
-    if (error) throw error;
-    const refresh = await Promise.allSettled([loadIncomingItems(), receive && loadProducts()]);
-    const result = receive ? "Artículo recibido. Stock físico actualizado." : "Entrada cancelada.";
-    const failed = refresh.some(result => result.status === "rejected");
-    message(incomingMessage, failed ? result + " Recargá el panel para actualizar la vista." : result, failed);
-  } catch (error) {
-    buttons.forEach(button => { button.disabled = false; });
-    message(incomingMessage, error.message, true);
-  }
-});
-
 async function loadDashboardData() {
   const panels = [...document.querySelectorAll("[data-panel]")];
   panels.forEach(panel => { panel.inert = true; });
@@ -927,7 +837,6 @@ async function loadDashboardData() {
   const contentReady = loadContent();
   const results = await Promise.allSettled([
     unlock(ordersReady, ["orders"]),
-    unlock(productsReady.then(loadIncomingItems), ["incoming"]),
     unlock(categoriesReady, ["categories"]),
     unlock(Promise.all([productsReady, categoriesReady]), ["products"]),
     unlock(contentReady, ["content"]),
