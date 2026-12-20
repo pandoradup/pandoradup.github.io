@@ -6,13 +6,6 @@ window.PaymentPrices = (() => {
     minimumFractionDigits: 2
   });
 
-  function cleanAnnouncement(value) {
-    return String(value ?? "").split(/\r?\n/)
-      .map(message => message.trim())
-      .filter(message => message && !/\bcuotas?\b/i.test(message))
-      .join("\n");
-  }
-
   function cardPrice(basePrice) {
     return Math.round(Number(basePrice) / (1 - 0.046 * 1.21) * 100) / 100;
   }
@@ -24,5 +17,5 @@ window.PaymentPrices = (() => {
     </span>`;
   }
 
-  return { cardPrice, cardMoney, creditMethod, priceMarkup, cleanAnnouncement };
+  return { cardPrice, cardMoney, creditMethod, priceMarkup };
 })();

@@ -13,7 +13,7 @@ const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, character =>
 })[character]);
 
 function renderAnnouncement(value) {
-  const messages = window.PaymentPrices.cleanAnnouncement(value).split("\n").filter(Boolean);
+  const messages = String(value ?? "").split(/\r?\n/).map(message => message.trim()).filter(Boolean);
   const repeated = [...messages, ...messages];
   document.querySelector("[data-announcement-track]").style.display = messages.length ? "" : "none";
   document.querySelector("[data-announcement-track]").innerHTML = repeated
