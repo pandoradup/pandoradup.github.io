@@ -6,25 +6,23 @@ window.PaymentPrices = (() => {
     minimumFractionDigits: 2
   });
 
-  const financingRates = [0, 0, 0.0779, 0.1049];
-
-  function cardPrice(basePrice, installments = 1) {
-    return Math.round(Number(basePrice) / (1 - (0.046 + financingRates[installments]) * 1.21) * 100) / 100;
+  function cleanAnnouncement(value) {
+    return String(value ?? "").split(/\r?\n/)
+      .map(message => message.trim())
+      .filter(message => message && !/\bcuotas?\b/i.test(message))
+      .join("\n");
   }
 
-  function planLabel(basePrice, installments) {
-    const total = cardPrice(basePrice, installments);
-    if (installments === 1) return `1 pago de ${cardMoney.format(total)}`;
-    const installmentAmount = cardMoney.format(total / installments);
-    return `${installments} cuotas de ${installmentAmount} · Total ${cardMoney.format(total)}`;
+  function cardPrice(basePrice) {
+    return Math.round(Number(basePrice) / (1 - 0.046 * 1.21) * 100) / 100;
   }
 
   function priceMarkup(basePrice, formatBase) {
     return `<span class="payment-prices">
       <span>${formatBase(basePrice)} <small>Ef./Transf.</small></span>
-      <span class="payment-price-card">Hasta 3 cuotas con tarjeta · Precio según el plan</span>
+      <span class="payment-price-card">${cardMoney.format(cardPrice(basePrice))} con tarjeta</span>
     </span>`;
   }
 
-  return { cardPrice, cardMoney, creditMethod, priceMarkup, planLabel };
+  return { cardPrice, cardMoney, creditMethod, priceMarkup, cleanAnnouncement };
 })();

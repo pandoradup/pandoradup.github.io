@@ -537,7 +537,7 @@ for each row execute function public.decrease_stock_for_order();
 revoke all on function public.decrease_stock_for_order() from public, anon, authenticated;
 
 insert into public.site_content (key, value) values
-  ('announcement', E'3 CUOTAS SIN INTERÉS\nENVÍOS A TODO EL PAÍS'),
+  ('announcement', 'ENVÍOS A TODO EL PAÍS'),
   ('hero_title', 'Armá tu pulsera'),
   ('hero_button_text', 'VER COLECCIÓN'),
   ('hero_button_url', 'index.html?category=todos'),

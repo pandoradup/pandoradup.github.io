@@ -286,7 +286,7 @@ async function loadContent() {
   data.forEach(item => {
     const field = forms.map(form => form.elements[item.key]).find(Boolean);
     if (field) {
-      field.value = item.value;
+      field.value = item.key === "announcement" ? window.PaymentPrices.cleanAnnouncement(item.value) : item.value;
     }
     if (item.key === "promotions_config") {
       try {

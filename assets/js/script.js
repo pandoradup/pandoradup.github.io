@@ -13,8 +13,9 @@ const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, character =>
 })[character]);
 
 function renderAnnouncement(value) {
-  const messages = String(value ?? "").split(/\r?\n/).map(message => message.trim()).filter(Boolean);
+  const messages = window.PaymentPrices.cleanAnnouncement(value).split("\n").filter(Boolean);
   const repeated = [...messages, ...messages];
+  document.querySelector("[data-announcement-track]").style.display = messages.length ? "" : "none";
   document.querySelector("[data-announcement-track]").innerHTML = repeated
     .map(message => `<span>${escapeHtml(message)}</span><i aria-hidden="true">✦</i>`)
     .join("");
@@ -289,9 +290,6 @@ function openProductDetail(product) {
   document.querySelector("[data-product-detail-category]").textContent = product.category;
   document.querySelector("[data-product-detail-price]").innerHTML =
     `${window.PaymentPrices.priceMarkup(product.price, money)}`;
-  document.querySelector("[data-product-plans]").open = false;
-  document.querySelector("[data-product-plan-list]").innerHTML = [1, 2, 3]
-    .map(count => `<li>${window.PaymentPrices.planLabel(product.price, count)}</li>`).join("");
   const stock = productAvailableStock(product);
   document.querySelector("[data-product-detail-stock]").textContent = stock === 0 ? "Sin stock" : "";
   const sizeField = document.querySelector("[data-product-size-field]");

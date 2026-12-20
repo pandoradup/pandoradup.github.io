@@ -29,7 +29,7 @@ function groupCart(items) {
   }, {}));
 }
 
-const { cardPrice, cardMoney, creditMethod, planLabel } = window.PaymentPrices;
+const { cardPrice, cardMoney, creditMethod } = window.PaymentPrices;
 
 let groupedItems = groupCart(cart);
 let promotions = window.PromotionEngine.parse(localStorage.getItem("pandoraPromotions"));
@@ -57,22 +57,8 @@ function renderSummary() {
 
 function updatePayment(payment) {
   selectedPayment = payment || "";
-  const plans = document.querySelector("[data-credit-plans]");
-  const select = plans.querySelector("select");
-  const payingByCard = selectedPayment === creditMethod;
-  plans.classList.toggle("hidden", !payingByCard);
-  select.disabled = !payingByCard;
-  for (const option of select.options) option.textContent = planLabel(subtotal, Number(option.value));
-  total = payingByCard ? cardPrice(subtotal, Number(select.value)) : subtotal;
+  total = selectedPayment === creditMethod ? cardPrice(subtotal) : subtotal;
   document.querySelector("[data-total]").textContent = selectedPayment === creditMethod ? cardMoney.format(total) : money(total);
-}
-
-document.querySelector('[name="installments"]').addEventListener("change", () => updatePayment(selectedPayment));
-
-function paymentDescription() {
-  if (selectedPayment !== creditMethod) return selectedPayment;
-  const installments = Number(document.querySelector('[name="installments"]').value);
-  return `${creditMethod} · ${installments === 1 ? "1 pago" : `${installments} cuotas`}`;
 }
 
 function syncPaymentAvailability(delivery) {
@@ -126,7 +112,7 @@ Subtotal productos: ${money(promotionPricing.subtotal)}
 Descuento promociones: -${money(promotionPricing.discount)}
 TOTAL: ${selectedPayment === creditMethod ? cardMoney.format(total) : money(total)}
 Entrega: ${deliveryDetails}
-Forma de pago: ${paymentDescription()}
+Forma de pago: ${selectedPayment}
 ${notesLine}`;
 }
 
@@ -174,7 +160,7 @@ async function saveOrder(form, orderNumber) {
     address: delivery !== STORE_PICKUP ? form.get("address") : null,
     city: delivery !== STORE_PICKUP ? form.get("city") : null,
     postal_code: delivery !== STORE_PICKUP ? form.get("postal_code") : null,
-    payment_method: paymentDescription(),
+    payment_method: selectedPayment,
     notes: form.get("notes") || null,
     subtotal: promotionPricing.subtotal,
     discount: promotionPricing.discount,
