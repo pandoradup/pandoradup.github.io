@@ -609,12 +609,12 @@ function encodeImage(canvas, type, quality) {
 }
 
 async function optimizeImage(file, bucket, type = "image/webp") {
-  const target = bucket === "products" ? 150000 : 250000;
-  if (file.size <= target) return file;
+  const target = 150000;
+  if (file.size <= target && file.type === type) return file;
   const bitmap = await createImageBitmap(file);
   try {
     const maxEdge = bucket === "products" ? 1000 : 1400;
-    const minEdge = bucket === "products" ? 750 : 1000;
+    const minEdge = bucket === "products" ? 650 : 850;
     const originalEdge = Math.max(bitmap.width, bitmap.height);
     const initialEdge = Math.min(maxEdge, originalEdge);
     const floor = Math.min(minEdge, initialEdge);
@@ -627,7 +627,7 @@ async function optimizeImage(file, bucket, type = "image/webp") {
       canvas.width = Math.max(1, Math.round(bitmap.width * edge / originalEdge));
       canvas.height = Math.max(1, Math.round(bitmap.height * edge / originalEdge));
       context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-      const qualities = type === "image/png" ? [1] : [0.84, 0.78, 0.72, 0.66];
+      const qualities = type === "image/png" ? [1] : [0.84, 0.78, 0.72, 0.66, 0.60];
       for (const quality of qualities) {
         const result = await encodeImage(canvas, type, quality);
         if (result.size < best.size) best = result;
@@ -734,7 +734,7 @@ async function readImageReferences({ ignoreRetired = false } = {}) {
   if (error || !auth?.user) throw error || new Error("Se cerró la sesión.");
   await verifyAdmin(auth.user);
   const [productRows, contentRows, orderRows, menuRows] = await Promise.all([
-    readImageReferenceRows("products", "id,image_url,gallery_urls", "id"),
+    readImageReferenceRows("products", "id,image_url,gallery_urls,updated_at", "id"),
     readImageReferenceRows("site_content", "key,value", "key"),
     readImageReferenceRows("orders", "id,items", "id"),
     readImageReferenceRows("menu_items", "id,target_value", "id")
@@ -743,7 +743,7 @@ async function readImageReferences({ ignoreRetired = false } = {}) {
   const effective = ignoreRetired ? contentRows.filter(row => !retired.some(old => old.key === row.key)) : contentRows;
   // A conservative filename match also preserves links embedded in JSON and historical orders.
   const serialized = JSON.stringify([productRows, effective, orderRows, menuRows]);
-  return { retired, has: file => serialized.includes(file.name) };
+  return { retired, productRows, contentRows, orderRows, menuRows, has: file => serialized.includes(file.name) };
 }
 
 async function lookupImage(file) {
@@ -936,15 +936,88 @@ importBackupInput?.addEventListener("change", async () => {
         return { getFile: async () => file };
       }
     }]));
-    imageBackup = { files: verified, folders, name: archive.name, cleanupOnly: true };
+    imageBackup = { files: verified, folders, name: archive.name, cleanupOnly: false };
     orphanButton.disabled = false;
-    imageOptimizationMessage(`ZIP verificado: ${verified.length} imágenes coinciden con Storage. Ya podés eliminar las que no tienen referencias.`);
+    optimizeButton.disabled = false;
+    imageOptimizationMessage(`ZIP verificado: ${verified.length} imágenes coinciden con Storage. Ya podés optimizar las que están en uso o eliminar las que no tienen referencias.`);
   } catch (error) { imageOptimizationMessage("No se pudo usar el ZIP: " + error.message, true); }
   finally {
     imageOptimizationBusy = false;
     backupButton.disabled = false;
     if (scanButton) scanButton.disabled = false;
     importBackupInput.value = "";
+  }
+});
+
+
+const zipBackupButton = $("[data-image-download-zip]");
+const crcTable = Uint32Array.from({length: 256}, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k++) c = (c & 1) ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+function crc32(bytes) {
+  let c = 0xffffffff;
+  for (const byte of bytes) c = crcTable[(c ^ byte) & 255] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+async function makeStoredZip(entries) {
+  const parts = [], central = [];
+  let offset = 0, centralSize = 0;
+  for (const [name, blob] of entries) {
+    const data = new Uint8Array(await blob.arrayBuffer());
+    const filename = new TextEncoder().encode(name);
+    const crc = crc32(data);
+    const header = new Uint8Array(30 + filename.length);
+    const h = new DataView(header.buffer);
+    h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true);
+    h.setUint32(14, crc, true); h.setUint32(18, data.length, true); h.setUint32(22, data.length, true);
+    h.setUint16(26, filename.length, true); header.set(filename, 30);
+    const directory = new Uint8Array(46 + filename.length);
+    const d = new DataView(directory.buffer);
+    d.setUint32(0, 0x02014b50, true); d.setUint16(4, 20, true); d.setUint16(6, 20, true);
+    d.setUint32(16, crc, true); d.setUint32(20, data.length, true); d.setUint32(24, data.length, true);
+    d.setUint16(28, filename.length, true); d.setUint32(42, offset, true); directory.set(filename, 46);
+    parts.push(header, blob); central.push(directory); offset += header.length + blob.size; centralSize += directory.length;
+  }
+  const end = new Uint8Array(22), e = new DataView(end.buffer);
+  e.setUint32(0, 0x06054b50, true); e.setUint16(8, entries.length, true); e.setUint16(10, entries.length, true);
+  e.setUint32(12, centralSize, true); e.setUint32(16, offset, true);
+  return new Blob([...parts, ...central, end], {type:"application/zip"});
+}
+zipBackupButton?.addEventListener("click", async () => {
+  if (imageOptimizationBusy || maintenanceScanBusy) return;
+  imageOptimizationBusy = true;
+  zipBackupButton.disabled = backupButton.disabled = true;
+  optimizeButton.disabled = orphanButton.disabled = true;
+  imageBackup = null;
+  try {
+    const [files, refs] = await Promise.all([listImageObjects(), readImageReferences()]);
+    const selected = files.filter(file => refs.has(file));
+    if (!selected.length) throw new Error("No hay imágenes en uso para respaldar.");
+    const entries = [];
+    for (let i = 0; i < selected.length; i++) {
+      const file = selected[i];
+      imageOptimizationMessage(`Preparando respaldo ZIP: ${i+1}/${selected.length}.`);
+      const {data, error} = await supabase.storage.from(file.bucket).download(file.name);
+      if (error || !data || data.size !== file.size) throw error || new Error("La imagen cambió: " + file.name);
+      const digest = await crypto.subtle.digest("SHA-256", await data.arrayBuffer());
+      file.sha256 = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2,"0")).join("");
+      entries.push([imageKey(file), data]);
+    }
+    entries.push(["manifest.json", new Blob([JSON.stringify(selected,null,2)])]);
+    const zip = await makeStoredZip(entries);
+    const filename = "Pandora-Dup-originales-" + new Date().toISOString().replace(/[:.]/g,"-") + ".zip";
+    const link = document.createElement("a");
+    const url = URL.createObjectURL(zip);
+    link.href = url; link.download = filename; document.body.append(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    imageOptimizationMessage(`Respaldo ZIP preparado: ${selected.length} imágenes. Importá el ZIP descargado para verificarlo y habilitar la optimización.`);
+  } catch (error) {
+    imageOptimizationMessage("No se pudo preparar el respaldo ZIP: " + error.message, true);
+  } finally {
+    imageOptimizationBusy = false;
+    zipBackupButton.disabled = backupButton.disabled = false;
   }
 });
 
@@ -1003,15 +1076,56 @@ backupButton?.addEventListener("click", async () => {
     backupButton.disabled = false;
   }
 });
+
+async function convertStoredImage(file, blob, refs) {
+  // Historical order/menu references must retain their URL. Do not rewrite them.
+  if (JSON.stringify([refs.orderRows, refs.menuRows]).includes(file.name)) return false;
+  const oldUrl = supabase.storage.from(file.bucket).getPublicUrl(file.name).data.publicUrl;
+  const matches = value => typeof value === "string" && value.includes(oldUrl);
+  const products = refs.productRows.filter(row => matches(row.image_url) || (row.gallery_urls || []).some(matches));
+  const content = refs.contentRows.filter(row => matches(row.value));
+  if (!products.length && !content.length) return false;
+  const newFile = {bucket:file.bucket, name:crypto.randomUUID() + ".webp"};
+  const newUrl = supabase.storage.from(file.bucket).getPublicUrl(newFile.name).data.publicUrl;
+  const change = value => matches(value) ? value.split(oldUrl).join(newUrl) : value;
+  const {error:uploadError} = await supabase.storage.from(file.bucket).upload(newFile.name, blob, {
+    contentType:"image/webp", cacheControl:"604800", upsert:false
+  });
+  if (uploadError) throw uploadError;
+  const written = await lookupImage(newFile);
+  if (!written || Number(written.metadata?.size) !== blob.size || written.metadata?.mimetype !== "image/webp") {
+    throw new Error("No se pudo verificar la nueva imagen. Se conservó el original: " + file.name);
+  }
+  // Every changed row is conditional on the value/version read from the admin panel.
+  // If a concurrent edit or error occurs, both files remain valid; don't delete either.
+  for (const row of products) {
+    const nextUrl = change(row.image_url);
+    const nextGallery = (row.gallery_urls || []).map(change);
+    let query = supabase.from("products").update({image_url:nextUrl, gallery_urls:nextGallery, updated_at:new Date().toISOString()}).eq("id",row.id);
+    query = row.updated_at == null ? query.is("updated_at",null) : query.eq("updated_at",row.updated_at);
+    const {data,error} = await query.select("id");
+    if (error || data?.length !== 1) throw error || new Error("El producto cambió durante la optimización. Ambas fotos se conservaron.");
+  }
+  for (const row of content) {
+    const {data,error} = await supabase.from("site_content").update({value:change(row.value),updated_at:new Date().toISOString()}).eq("key",row.key).eq("value",row.value).select("key");
+    if (error || data?.length !== 1) throw error || new Error("El contenido cambió durante la optimización. Ambas fotos se conservaron.");
+  }
+  const fresh = await readImageReferences();
+  if (!fresh.has(newFile) || fresh.has(file)) throw new Error("Quedaron referencias antiguas. Ambas fotos se conservaron.");
+  const removed = await deleteIfUnreferenced(file, file);
+  if (!removed) throw new Error("La foto anterior no se eliminó porque cambió o sigue referenciada; se conserva el respaldo.");
+  return true;
+}
+
 optimizeButton?.addEventListener("click", async () => {
   if (imageOptimizationBusy || maintenanceScanBusy || !imageBackup) return;
-  if (!confirm("¿Confirmás que guardaste el respaldo? Se reemplazarán únicamente las imágenes que puedan reducirse, conservando nombre, formato y enlace.")) return;
+  if (!confirm("¿Confirmás que guardaste el respaldo? Se reducirán las imágenes en uso y se convertirán a WebP cuando sea posible. Se actualizarán las referencias desde el panel y se verificará cada reemplazo antes de retirar el original.")) return;
   imageOptimizationBusy = true;
   backupButton.disabled = true;
   optimizeButton.disabled = true;
   const backup = imageBackup;
   if (orphanButton) orphanButton.disabled = true;
-  let saved = 0, optimized = 0, skipped = 0;
+  let saved = 0, optimized = 0, skipped = 0, converted = 0;
   try {
     const current = new Map((await listImageObjects()).map(file => [file.bucket + "/" + file.name, file]));
     const imageRefs = await readImageReferences();
@@ -1026,8 +1140,23 @@ optimizeButton?.addEventListener("click", async () => {
       const digest = await crypto.subtle.digest("SHA-256", await original.arrayBuffer());
       const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
       if (hash !== file.sha256) throw new Error("El respaldo ya no coincide: " + file.name);
-      const blob = await optimizeImage(original, file.bucket, file.type);
-      if (blob.size >= file.size * 0.9) { skipped++; continue; }
+      const typedOriginal = new Blob([original], {type:file.type});
+      const freshRefs = file.type === "image/webp" ? imageRefs : await readImageReferences();
+      if (!freshRefs.has(file)) { skipped++; continue; }
+      const canConvert = file.type !== "image/webp" && !JSON.stringify([freshRefs.orderRows,freshRefs.menuRows]).includes(file.name);
+      let blob = await optimizeImage(typedOriginal, file.bucket, canConvert ? "image/webp" : file.type);
+      if (blob.size >= file.size * 0.9 || blob.type === typedOriginal.type && blob.size === typedOriginal.size) { skipped++; continue; }
+      if (canConvert && blob.type === "image/webp") {
+        const beforeConversion = await lookupImage(file);
+        if (!beforeConversion || Number(beforeConversion.metadata?.size) !== file.size || beforeConversion.updated_at !== file.updatedAt) { skipped++; continue; }
+        if (await convertStoredImage(file, blob, freshRefs)) {
+          optimized++; converted++; saved += file.size - blob.size;
+          continue;
+        }
+        blob = await optimizeImage(typedOriginal, file.bucket, file.type);
+        if (blob.size >= file.size * 0.9) { skipped++; continue; }
+      }
+      if (blob.type !== file.type) { skipped++; continue; }
       const lookup = async () => {
         const { data, error } = await supabase.storage.from(file.bucket).list("", { limit: 100, search: file.name });
         if (error) throw error;
@@ -1037,7 +1166,7 @@ optimizeButton?.addEventListener("click", async () => {
       if (!document.body.hasAttribute("data-admin-authenticated")) throw new Error("Se cerró la sesión.");
       if (!before || Number(before.metadata?.size) !== file.size || before.updated_at !== file.updatedAt) { skipped++; continue; }
       const { error } = await supabase.storage.from(file.bucket).update(file.name, blob, {
-        contentType: file.type, cacheControl: "3600"
+        contentType: file.type, cacheControl: "604800"
       });
       if (error) throw error;
       optimized++;
@@ -1047,7 +1176,11 @@ optimizeButton?.addEventListener("click", async () => {
         throw new Error("No se pudo confirmar el reemplazo de " + file.name + ". Revisá el original en el respaldo.");
       }
     }
-    imageOptimizationMessage(`Listo: ${optimized} imágenes optimizadas, ${skipped} conservadas y ${(saved / 1000000).toFixed(1)} MB ahorrados. El respaldo sigue en ${backup.name}.`);
+    if (converted) {
+      await Promise.all([loadProducts(), loadContent()]);
+      localStorage.setItem("pandoraProductsUpdatedAt", String(Date.now()));
+    }
+    imageOptimizationMessage(`Listo: ${optimized} imágenes optimizadas (${converted} convertidas a WebP), ${skipped} conservadas y ${(saved / 1000000).toFixed(1)} MB ahorrados. El respaldo sigue en ${backup.name}.`);
   } catch (error) {
     imageOptimizationMessage(`Proceso detenido: ${optimized} reemplazadas. El respaldo sigue intacto. ${error.message}`, true);
   } finally {
