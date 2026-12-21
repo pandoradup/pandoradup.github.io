@@ -868,9 +868,83 @@ orphanButton?.addEventListener("click", async () => {
   } finally {
     imageOptimizationBusy = false;
     backupButton.disabled = false;
-    optimizeButton.disabled = false;
+    optimizeButton.disabled = Boolean(backup.cleanupOnly);
     orphanButton.disabled = false;
     if (scanButton) scanButton.disabled = false;
+  }
+});
+
+// A verified ZIP backup can be imported when the browser cannot save to a local folder.
+// Only ordinary, uncompressed ZIP archives with the exact file manifest are accepted.
+const importBackupInput = $("[data-image-import-backup]");
+async function readStoredZip(file) {
+  const bytes = await file.arrayBuffer();
+  const view = new DataView(bytes);
+  const entries = new Map();
+  let offset = 0;
+  while (offset + 30 <= bytes.byteLength && view.getUint32(offset, true) === 0x04034b50) {
+    const flags = view.getUint16(offset + 6, true);
+    const method = view.getUint16(offset + 8, true);
+    const size = view.getUint32(offset + 18, true);
+    const rawSize = view.getUint32(offset + 22, true);
+    const nameLength = view.getUint16(offset + 26, true);
+    const extraLength = view.getUint16(offset + 28, true);
+    const dataStart = offset + 30 + nameLength + extraLength;
+    const end = dataStart + size;
+    if ((flags & 9) || method !== 0 || size !== rawSize || end > bytes.byteLength) throw new Error("El ZIP debe estar guardado sin compresión.");
+    const name = new TextDecoder().decode(bytes.slice(offset + 30, offset + 30 + nameLength));
+    if (entries.has(name) || !(name === "manifest.json" || /^(products|site)\/[0-9a-f-]+\.(webp|png|jpe?g)$/i.test(name))) throw new Error("El ZIP contiene una ruta no válida.");
+    entries.set(name, new Blob([bytes.slice(dataStart, end)]));
+    offset = end;
+  }
+  if (!entries.has("manifest.json") || entries.size < 2) throw new Error("No se encontró un respaldo válido.");
+  return entries;
+}
+importBackupInput?.addEventListener("change", async () => {
+  const archive = importBackupInput.files[0];
+  if (!archive || imageOptimizationBusy || maintenanceScanBusy) return;
+  imageOptimizationBusy = true;
+  imageBackup = null;
+  backupButton.disabled = true;
+  optimizeButton.disabled = true;
+  orphanButton.disabled = true;
+  if (scanButton) scanButton.disabled = true;
+  try {
+    imageOptimizationMessage("Verificando el archivo ZIP y sus imágenes...");
+    const entries = await readStoredZip(archive);
+    const manifest = JSON.parse(await entries.get("manifest.json").text());
+    if (!Array.isArray(manifest) || manifest.length !== entries.size - 1) throw new Error("El manifiesto no coincide con los archivos.");
+    const current = new Map((await listImageObjects()).map(file => [imageKey(file), file]));
+    const verified = [];
+    const filesByKey = new Map();
+    for (const saved of manifest) {
+      const key = imageKey(saved);
+      const blob = entries.get(key);
+      if (!blob || filesByKey.has(key) || blob.size !== Number(saved.size)) throw new Error("Archivo faltante o duplicado: " + key);
+      const digest = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer());
+      const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+      if (hash !== saved.sha256) throw new Error("La copia no coincide: " + key);
+      filesByKey.set(key, blob);
+      const actual = current.get(key);
+      if (actual && actual.size === blob.size && Date.parse(actual.updatedAt) === Date.parse(saved.updatedAt)) verified.push({ ...actual, sha256: hash });
+    }
+    if (!verified.length) throw new Error("Ninguna imagen del respaldo coincide con los archivos actuales.");
+    const folders = Object.fromEntries(["products", "site"].map(bucket => [bucket, {
+      getFileHandle: async name => {
+        const file = filesByKey.get(bucket + "/" + name);
+        if (!file) throw new Error("Falta el original " + name);
+        return { getFile: async () => file };
+      }
+    }]));
+    imageBackup = { files: verified, folders, name: archive.name, cleanupOnly: true };
+    orphanButton.disabled = false;
+    imageOptimizationMessage(`ZIP verificado: ${verified.length} imágenes coinciden con Storage. Ya podés eliminar las que no tienen referencias.`);
+  } catch (error) { imageOptimizationMessage("No se pudo usar el ZIP: " + error.message, true); }
+  finally {
+    imageOptimizationBusy = false;
+    backupButton.disabled = false;
+    if (scanButton) scanButton.disabled = false;
+    importBackupInput.value = "";
   }
 });
 
