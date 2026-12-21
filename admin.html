@@ -185,9 +185,10 @@
           <details class="settings-accordion">
             <summary>Administrar y optimizar imágenes</summary>
             <div class="content-form">
-              <p class="upload-help">Primero guardá y verificá las fotos originales en una carpeta de tu computadora (Chrome o Edge). La descarga consume transferencia de Supabase. Después podés eliminar las fotos sin referencias y reducir las imágenes en uso sin cambiar sus enlaces. Las fotos de productos ocultos y promociones inactivas se conservan.</p>
+              <p class="upload-help">Primero guardá y verificá las fotos originales. La descarga del respaldo consume transferencia una sola vez. Después podés reducir las fotos en uso y convertirlas a WebP, conservando las referencias del catálogo y el panel. Las fotos de productos ocultos y promociones inactivas se conservan.</p>
               <button type="button" data-image-scan>REVISAR IMÁGENES SIN USO</button>
-              <button type="button" data-image-backup>1. GUARDAR RESPALDO</button>
+              <button type="button" data-image-backup>1. GUARDAR RESPALDO EN CARPETA</button>
+              <button type="button" data-image-download-zip>DESCARGAR RESPALDO ZIP (IMÁGENES EN USO)</button>
               <label>O importar respaldo ZIP verificado<input type="file" data-image-import-backup accept=".zip,application/zip"></label>
               <button type="button" data-image-cleanup disabled>2. ELIMINAR IMÁGENES SIN USO</button>
               <button type="button" data-image-optimize disabled>3. OPTIMIZAR IMÁGENES EN USO</button>
@@ -300,6 +301,6 @@
 
   <script src="assets/js/product-sizes.js?v=20261114-2"></script>
   <script src="assets/js/payment-prices.js?v=8"></script>
-  <script type="module" src="assets/js/admin.js?v=20261221-3"></script>
+  <script type="module" src="assets/js/admin.js?v=20261221-4"></script>
 </body>
 </html>
