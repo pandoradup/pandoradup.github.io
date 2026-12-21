@@ -13,7 +13,6 @@ window.PaymentPrices = (() => {
   function priceMarkup(basePrice, formatBase) {
     return `<span class="payment-prices">
       <span>${formatBase(basePrice)} <small>Ef./Transf.</small></span>
-      <span class="payment-price-card">${cardMoney.format(cardPrice(basePrice))} con tarjeta</span>
     </span>`;
   }
 
