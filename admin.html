@@ -183,6 +183,15 @@
             </form>
           </details>
           <details class="settings-accordion">
+            <summary>Optimizar imágenes existentes</summary>
+            <div class="content-form">
+              <p class="upload-help">Primero guardá y verificá las fotos originales en una carpeta de tu computadora (Chrome o Edge). La descarga consume transferencia de Supabase. Después podés reducir las imágenes sin cambiar sus enlaces ni los productos.</p>
+              <button type="button" data-image-backup>1. GUARDAR RESPALDO</button>
+              <button type="button" data-image-optimize disabled>2. OPTIMIZAR IMÁGENES</button>
+              <p class="form-message" role="status" aria-live="polite" data-image-optimization-status></p>
+            </div>
+          </details>
+          <details class="settings-accordion">
             <summary>Imágenes principales</summary>
             <form class="content-form" data-content-section-form data-image-settings-form>
               <p class="upload-help">Elegí una foto solo cuando quieras reemplazar la actual.</p>
@@ -288,6 +297,6 @@
 
   <script src="assets/js/product-sizes.js?v=20261114-2"></script>
   <script src="assets/js/payment-prices.js?v=7"></script>
-  <script type="module" src="assets/js/admin.js?v=20261218-6"></script>
+  <script type="module" src="assets/js/admin.js?v=20261221-1"></script>
 </body>
 </html>
