@@ -596,16 +596,205 @@ function closeProduct() {
   $("[data-product-modal]").classList.add("hidden");
 }
 
+const IMAGE_MIME_EXTENSIONS = { "image/webp": "webp", "image/jpeg": "jpg", "image/png": "png" };
+
+function encodeImage(canvas, type, quality) {
+  return new Promise((resolve, reject) => canvas.toBlob(blob => {
+    if (!blob || blob.type !== type) reject(new Error("El navegador no pudo generar " + type));
+    else resolve(blob);
+  }, type, quality));
+}
+
+async function optimizeImage(file, bucket, type = "image/webp") {
+  const target = bucket === "products" ? 150000 : 250000;
+  if (file.size <= target) return file;
+  const bitmap = await createImageBitmap(file);
+  try {
+    const maxEdge = bucket === "products" ? 1000 : 1400;
+    const minEdge = bucket === "products" ? 750 : 1000;
+    const originalEdge = Math.max(bitmap.width, bitmap.height);
+    const initialEdge = Math.min(maxEdge, originalEdge);
+    const floor = Math.min(minEdge, initialEdge);
+    const canvas = document.createElement("canvas");
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("No se pudo procesar la imagen.");
+    let best = file;
+    let edge = initialEdge;
+    while (true) {
+      canvas.width = Math.max(1, Math.round(bitmap.width * edge / originalEdge));
+      canvas.height = Math.max(1, Math.round(bitmap.height * edge / originalEdge));
+      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      const qualities = type === "image/png" ? [1] : [0.84, 0.78, 0.72, 0.66];
+      for (const quality of qualities) {
+        const result = await encodeImage(canvas, type, quality);
+        if (result.size < best.size) best = result;
+        if (result.size <= target) return result.size < file.size ? result : file;
+      }
+      if (edge <= floor) break;
+      edge = Math.max(floor, Math.round(edge * 0.88));
+    }
+    return best;
+  } finally {
+    bitmap.close();
+  }
+}
+
 async function uploadImage(file, bucket = "products") {
-  const extension = file.name.split(".").pop().toLowerCase();
+  if (!IMAGE_MIME_EXTENSIONS[file.type]) throw new Error("Formato de imagen no admitido.");
+  let optimized = file;
+  try {
+    optimized = await optimizeImage(file, bucket);
+  } catch (error) {
+    // A browser without WebP support can still save the original safely.
+    console.warn("No se pudo optimizar la imagen; se conservará el archivo original.", error);
+  }
+  const extension = IMAGE_MIME_EXTENSIONS[optimized.type];
+  if (!extension) throw new Error("Formato de imagen no admitido.");
   const path = `${crypto.randomUUID()}.${extension}`;
-  const { error } = await supabase.storage.from(bucket).upload(path, file, {
-    cacheControl: "3600",
+  const { error } = await supabase.storage.from(bucket).upload(path, optimized, {
+    cacheControl: "604800",
+    contentType: optimized.type,
     upsert: false
   });
   if (error) throw error;
   return supabase.storage.from(bucket).getPublicUrl(path).data.publicUrl;
 }
+
+// Back up every original locally before enabling any in-place replacements.
+let imageBackup = null;
+let imageOptimizationBusy = false;
+const backupButton = $("[data-image-backup]");
+const optimizeButton = $("[data-image-optimize]");
+const optimizationStatus = $("[data-image-optimization-status]");
+function imageOptimizationMessage(text, error = false) {
+  optimizationStatus.textContent = text;
+  optimizationStatus.classList.toggle("error", error);
+}
+async function listImageObjects() {
+  const result = [];
+  for (const bucket of ["products", "site"]) {
+    for (let offset = 0; ; offset += 100) {
+      const { data, error } = await supabase.storage.from(bucket).list("", {
+        limit: 100, offset, sortBy: { column: "name", order: "asc" }
+      });
+      if (error) throw error;
+      if (data.some(item => !item.id)) throw new Error("Hay carpetas anidadas. No se modificó ninguna imagen.");
+      for (const item of data) {
+        const type = item.metadata?.mimetype;
+        const size = Number(item.metadata?.size);
+        if (!IMAGE_MIME_EXTENSIONS[type] || !Number.isSafeInteger(size) || size <= 0) continue;
+        result.push({ bucket, name: item.name, size, type, updatedAt: item.updated_at });
+      }
+      if (data.length < 100) break;
+    }
+  }
+  return result;
+}
+async function copyToFolder(folder, name, blob) {
+  const handle = await folder.getFileHandle(name, { create: true });
+  const writer = await handle.createWritable();
+  await writer.write(blob);
+  await writer.close();
+  const verified = await handle.getFile();
+  if (verified.size !== blob.size) throw new Error("No se pudo verificar el respaldo de " + name);
+  const [a, b] = await Promise.all([blob.arrayBuffer(), verified.arrayBuffer()]);
+  const [hashA, hashB] = await Promise.all([crypto.subtle.digest("SHA-256", a), crypto.subtle.digest("SHA-256", b)]);
+  if (new Uint8Array(hashA).some((byte, i) => byte !== new Uint8Array(hashB)[i])) {
+    throw new Error("La copia de seguridad no coincide con el original: " + name);
+  }
+  return Array.from(new Uint8Array(hashA), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+backupButton?.addEventListener("click", async () => {
+  if (imageOptimizationBusy) return;
+  if (!window.showDirectoryPicker) {
+    imageOptimizationMessage("Abrí el panel en Chrome o Edge de escritorio para guardar una carpeta de respaldo.", true);
+    return;
+  }
+  imageOptimizationBusy = true;
+  imageBackup = null;
+  backupButton.disabled = true;
+  optimizeButton.disabled = true;
+  try {
+    const parent = await window.showDirectoryPicker({ mode: "readwrite" });
+    const name = "Pandora-Dup-originales-" + new Date().toISOString().replace(/[:.]/g, "-");
+    const root = await parent.getDirectoryHandle(name, { create: true });
+    const files = await listImageObjects();
+    if (!files.length) throw new Error("No se encontraron imágenes para respaldar.");
+    const folders = {
+      products: await root.getDirectoryHandle("products", { create: true }),
+      site: await root.getDirectoryHandle("site", { create: true })
+    };
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      imageOptimizationMessage(`Guardando y verificando originales: ${i + 1}/${files.length}.`);
+      const { data, error } = await supabase.storage.from(file.bucket).download(file.name);
+      if (error || !data) throw error || new Error("No se pudo descargar " + file.name);
+      if (data.size !== file.size) throw new Error("La imagen cambió durante el respaldo: " + file.name);
+      file.sha256 = await copyToFolder(folders[file.bucket], file.name, data);
+    }
+    await copyToFolder(root, "manifest.json", new Blob([JSON.stringify(files, null, 2)], { type: "application/json" }));
+    imageBackup = { files, folders, name };
+    optimizeButton.disabled = false;
+    imageOptimizationMessage(`Respaldo verificado: ${files.length} imágenes en ${name}. Revisá la carpeta antes de continuar.`);
+  } catch (error) {
+    imageOptimizationMessage(error.name === "AbortError" ? "Se canceló el respaldo." : "Respaldo incompleto: " + error.message, true);
+  } finally {
+    imageOptimizationBusy = false;
+    backupButton.disabled = false;
+  }
+});
+optimizeButton?.addEventListener("click", async () => {
+  if (imageOptimizationBusy || !imageBackup) return;
+  if (!confirm("¿Confirmás que guardaste el respaldo? Se reemplazarán únicamente las imágenes que puedan reducirse, conservando nombre, formato y enlace.")) return;
+  imageOptimizationBusy = true;
+  backupButton.disabled = true;
+  optimizeButton.disabled = true;
+  const backup = imageBackup;
+  let saved = 0, optimized = 0, skipped = 0;
+  try {
+    const current = new Map((await listImageObjects()).map(file => [file.bucket + "/" + file.name, file]));
+    for (let i = 0; i < backup.files.length; i++) {
+      const file = backup.files[i];
+      if (!document.body.hasAttribute("data-admin-authenticated")) throw new Error("Se cerró la sesión.");
+      imageOptimizationMessage(`Optimizando ${i + 1}/${backup.files.length} · ${optimized} reemplazadas · ${(saved / 1000000).toFixed(1)} MB ahorrados.`);
+      const latest = current.get(file.bucket + "/" + file.name);
+      if (!latest || latest.size !== file.size || latest.updatedAt !== file.updatedAt) { skipped++; continue; }
+      const handle = await backup.folders[file.bucket].getFileHandle(file.name);
+      const original = await handle.getFile();
+      const digest = await crypto.subtle.digest("SHA-256", await original.arrayBuffer());
+      const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+      if (hash !== file.sha256) throw new Error("El respaldo ya no coincide: " + file.name);
+      const blob = await optimizeImage(original, file.bucket, file.type);
+      if (blob.size >= file.size * 0.9) { skipped++; continue; }
+      const lookup = async () => {
+        const { data, error } = await supabase.storage.from(file.bucket).list("", { limit: 100, search: file.name });
+        if (error) throw error;
+        return data.find(item => item.name === file.name);
+      };
+      const before = await lookup();
+      if (!document.body.hasAttribute("data-admin-authenticated")) throw new Error("Se cerró la sesión.");
+      if (!before || Number(before.metadata?.size) !== file.size || before.updated_at !== file.updatedAt) { skipped++; continue; }
+      const { error } = await supabase.storage.from(file.bucket).update(file.name, blob, {
+        contentType: file.type, cacheControl: "3600"
+      });
+      if (error) throw error;
+      optimized++;
+      saved += file.size - blob.size;
+      const after = await lookup();
+      if (!after || Number(after.metadata?.size) !== blob.size || after.metadata?.mimetype !== file.type) {
+        throw new Error("No se pudo confirmar el reemplazo de " + file.name + ". Revisá el original en el respaldo.");
+      }
+    }
+    imageOptimizationMessage(`Listo: ${optimized} imágenes optimizadas, ${skipped} conservadas y ${(saved / 1000000).toFixed(1)} MB ahorrados. El respaldo sigue en ${backup.name}.`);
+  } catch (error) {
+    imageOptimizationMessage(`Proceso detenido: ${optimized} reemplazadas. El respaldo sigue intacto. ${error.message}`, true);
+  } finally {
+    imageBackup = null;
+    imageOptimizationBusy = false;
+    backupButton.disabled = false;
+    optimizeButton.disabled = true;
+  }
+});
 
 function cropConfig(input) {
   if (input.name === "hero_image_file") return { ratio: 1.25, label: "Portada de inicio · encuadre principal" };
