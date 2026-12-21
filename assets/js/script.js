@@ -234,7 +234,28 @@ async function refreshPublicMenu() {
   }
 }
 
+function loadDeferredPhoto(image) {
+  if (!image?.dataset.photoSrc) return;
+  image.src = image.dataset.photoSrc;
+  delete image.dataset.photoSrc;
+}
+const cardImageObserver = "IntersectionObserver" in window
+  ? new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        loadDeferredPhoto(entry.target);
+        cardImageObserver.unobserve(entry.target);
+      }
+    }, { rootMargin: "100px", threshold: 0.01 })
+  : null;
+
+function loadCardPhoto(track, index) {
+  const image = track?.children[Math.max(0, Math.min(index, track.children.length - 1))];
+  if (image) loadDeferredPhoto(image);
+}
+
 function renderProducts() {
+  cardImageObserver?.disconnect();
   const source = mixedProducts.length === products.length ? mixedProducts : products;
   const isCatalogView = document.body.classList.contains("catalog-view");
   const visible = source.filter(product =>
@@ -249,7 +270,7 @@ function renderProducts() {
     <article class="product-card">
       <div class="product-image" data-product-open="${product.id}">
         <div class="product-photo-track" data-card-photos aria-label="Fotos de ${escapeHtml(product.name)}">
-          ${photos.map((photo, index) => `<img src="${escapeHtml(photo)}" alt="${escapeHtml(product.name)} · Foto ${index + 1} de ${photos.length}" loading="lazy" decoding="async" draggable="false">`).join("")}
+          ${photos.map((photo, index) => `<img data-photo-src="${escapeHtml(photo)}" alt="${escapeHtml(product.name)} · Foto ${index + 1} de ${photos.length}" decoding="async" draggable="false">`).join("")}
         </div>
         ${photos.length > 1 ? `<button type="button" class="card-photo-arrow card-photo-prev" data-card-photo="-1" aria-label="Foto anterior">‹</button><button type="button" class="card-photo-arrow card-photo-next" data-card-photo="1" aria-label="Foto siguiente">›</button><span class="card-photo-count" data-card-photo-count>1 / ${photos.length}</span>` : ""}
         ${availableStock === 0
@@ -266,6 +287,10 @@ function renderProducts() {
     </article>`;
   }).join("");
   grid.scrollLeft = 0;
+  grid.querySelectorAll("[data-card-photos] > img:first-child").forEach(image => {
+    if (cardImageObserver) cardImageObserver.observe(image);
+    else loadDeferredPhoto(image);
+  });
   const emptyState = document.querySelector("[data-empty]");
   emptyState.textContent = storeLoading && !products.length
     ? "Cargando productos..."
@@ -309,8 +334,8 @@ function openProductDetail(product) {
   addButton.disabled = stock === 0;
   addButton.firstChild.textContent = stock === 0 ? "SIN STOCK " : "AGREGAR AL CARRITO ";
   document.querySelector("[data-product-thumbnails]").innerHTML = photos.map((url, index) => `
-    <button type="button" class="${index === 0 ? "active" : ""}" data-product-thumbnail="${url}" aria-label="Ver foto ${index + 1}">
-      <img src="${url}" alt="">
+    <button type="button" class="${index === 0 ? "active" : ""}" data-product-thumbnail="${escapeHtml(url)}" aria-label="Ver foto ${index + 1}">
+      <img src="${escapeHtml(url)}" loading="lazy" decoding="async" alt="">
     </button>`).join("");
   document.querySelector("[data-product-detail]").classList.add("open");
   document.querySelector("[data-product-detail]").setAttribute("aria-hidden", "false");
@@ -377,7 +402,7 @@ function applyStoreContent(content) {
     }
     const image = document.querySelector(`[data-content-image="${item.key}"]`);
     if (image) {
-      setStoreBackground(image, item.value, item.key === "hero_image" || image.closest(".editorial"));
+      setStoreBackground(image, item.value, item.key === "hero_image");
       const x = contentValues[`${item.key}_position_x`] || 50;
       const y = contentValues[`${item.key}_position_y`] || 50;
       image.style.backgroundPosition = `${x}% ${y}%`;
@@ -652,7 +677,9 @@ document.addEventListener("click", async event => {
   const photoArrow = event.target.closest("[data-card-photo]");
   if (photoArrow) {
     const track = photoArrow.closest(".product-image").querySelector("[data-card-photos]");
-    track.scrollBy({ left: Number(photoArrow.dataset.cardPhoto) * track.clientWidth, behavior: "smooth" });
+    const direction = Number(photoArrow.dataset.cardPhoto);
+    if (track.clientWidth) loadCardPhoto(track, Math.round(track.scrollLeft / track.clientWidth) + direction);
+    track.scrollBy({ left: direction * track.clientWidth, behavior: "smooth" });
     return;
   }
   const photoTrack = event.target.closest("[data-card-photos]");
@@ -797,7 +824,11 @@ grid.addEventListener("scroll", event => {
   if (!track.matches("[data-card-photos]")) return;
   track.dataset.suppressClickUntil = String(Date.now() + 350);
   const count = track.parentElement.querySelector("[data-card-photo-count]");
-  if (count && track.clientWidth) count.textContent = `${Math.round(track.scrollLeft / track.clientWidth) + 1} / ${track.children.length}`;
+  if (track.clientWidth) {
+    const index = Math.round(track.scrollLeft / track.clientWidth);
+    loadCardPhoto(track, index);
+    if (count) count.textContent = `${index + 1} / ${track.children.length}`;
+  }
 }, true);
 let photoGesture;
 grid.addEventListener("pointerdown", event => {
