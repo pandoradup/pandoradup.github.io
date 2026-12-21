@@ -377,6 +377,8 @@ function updatePromotionTypeFields() {
 }
 
 async function persistPromotions(messageText, nextPromotions = promotions) {
+  if (imageOptimizationBusy) throw new Error("Esperá a que termine el mantenimiento de imágenes.");
+  const previousImages = promotions.map(item => item.image_url).filter(Boolean);
   const { error } = await supabase.from("site_content").upsert({
     key: "promotions_config",
     value: JSON.stringify(nextPromotions),
@@ -387,6 +389,7 @@ async function persistPromotions(messageText, nextPromotions = promotions) {
   localStorage.setItem("pandoraPromotionsUpdatedAt", String(Date.now()));
   renderPromotions();
   message("[data-promotion-message]", messageText);
+  await cleanupPreviousImages(previousImages, nextPromotions.map(item => item.image_url).filter(Boolean));
 }
 
 function updatePhotoPreview(field) {
@@ -683,13 +686,194 @@ async function listImageObjects() {
         const type = item.metadata?.mimetype;
         const size = Number(item.metadata?.size);
         if (!IMAGE_MIME_EXTENSIONS[type] || !Number.isSafeInteger(size) || size <= 0) continue;
-        result.push({ bucket, name: item.name, size, type, updatedAt: item.updated_at });
+        result.push({ bucket, name: item.name, size, type, updatedAt: item.updated_at, createdAt: item.created_at });
       }
       if (data.length < 100) break;
     }
   }
   return result;
 }
+// Only these retired category images have no storefront or admin field.
+const retiredImageKeys = new Set([
+  "category_brazaletes_image", "category_charms_image", "category_combos_image",
+  "category_dijes_image", "category_packaging_image"
+]);
+const orphanButton = $("[data-image-cleanup]");
+const scanButton = $("[data-image-scan]");
+let maintenanceScanBusy = false;
+
+function imageKey(file) { return file.bucket + "/" + file.name; }
+
+function managedImageFromUrl(value) {
+  try {
+    const url = new URL(value);
+    for (const bucket of ["products", "site"]) {
+      const base = new URL(supabase.storage.from(bucket).getPublicUrl("__file__").data.publicUrl);
+      const prefix = base.pathname.slice(0, -"__file__".length);
+      if (url.origin !== base.origin || !url.pathname.startsWith(prefix)) continue;
+      const name = decodeURIComponent(url.pathname.slice(prefix.length));
+      if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(webp|png|jpe?g)$/i.test(name)) return { bucket, name };
+    }
+  } catch { /* External or unrecognized URLs are never removed. */ }
+  return null;
+}
+
+async function readImageReferenceRows(table, columns, order) {
+  const result = [];
+  for (let offset = 0; ; offset += 500) {
+    const { data, error } = await supabase.from(table).select(columns).order(order).range(offset, offset + 499);
+    if (error || !Array.isArray(data)) throw error || new Error("No se pudieron revisar las referencias de " + table);
+    result.push(...data);
+    if (data.length < 500) return result;
+  }
+}
+
+async function readImageReferences({ ignoreRetired = false } = {}) {
+  if (!document.body.hasAttribute("data-admin-authenticated")) throw new Error("Se cerró la sesión.");
+  const { data: auth, error } = await supabase.auth.getUser();
+  if (error || !auth?.user) throw error || new Error("Se cerró la sesión.");
+  await verifyAdmin(auth.user);
+  const [productRows, contentRows, orderRows, menuRows] = await Promise.all([
+    readImageReferenceRows("products", "id,image_url,gallery_urls", "id"),
+    readImageReferenceRows("site_content", "key,value", "key"),
+    readImageReferenceRows("orders", "id,items", "id"),
+    readImageReferenceRows("menu_items", "id,target_value", "id")
+  ]);
+  const retired = contentRows.filter(row => retiredImageKeys.has(row.key) && managedImageFromUrl(row.value));
+  const effective = ignoreRetired ? contentRows.filter(row => !retired.some(old => old.key === row.key)) : contentRows;
+  // A conservative filename match also preserves links embedded in JSON and historical orders.
+  const serialized = JSON.stringify([productRows, effective, orderRows, menuRows]);
+  return { retired, has: file => serialized.includes(file.name) };
+}
+
+async function lookupImage(file) {
+  const { data, error } = await supabase.storage.from(file.bucket).list("", { limit: 100, search: file.name });
+  if (error || !Array.isArray(data)) throw error || new Error("No se pudo verificar " + file.name);
+  return data.find(item => item.name === file.name);
+}
+
+async function deleteIfUnreferenced(file, expected = null) {
+  const before = await lookupImage(file);
+  if (!before) return false;
+  if (expected && (Number(before.metadata?.size) !== expected.size || before.updated_at !== expected.updatedAt)) return false;
+  const refs = await readImageReferences();
+  if (refs.has(file)) return false;
+  if (!document.body.hasAttribute("data-admin-authenticated")) throw new Error("Se cerró la sesión.");
+  const { error } = await supabase.storage.from(file.bucket).remove([file.name]);
+  if (error) throw error;
+  if (await lookupImage(file)) throw new Error("No se pudo confirmar la eliminación de " + file.name);
+  return true;
+}
+
+function productImageUrls(product) {
+  return product ? [product.image_url, ...(product.gallery_urls || [])].filter(Boolean) : [];
+}
+
+async function cleanupPreviousImages(previous = [], next = []) {
+  const preserved = new Set(next);
+  const candidates = new Map();
+  previous.filter(url => !preserved.has(url)).forEach(url => {
+    const file = managedImageFromUrl(url);
+    if (file) candidates.set(imageKey(file), file);
+  });
+  if (!candidates.size) return;
+  try {
+    if (imageOptimizationBusy || maintenanceScanBusy) throw new Error("Hay un mantenimiento de imágenes en curso.");
+    // Cleanup runs only after the save/delete is confirmed, never when hiding a record.
+    for (const file of candidates.values()) await deleteIfUnreferenced(file);
+  } catch (error) {
+    console.warn("Limpieza de imágenes pendiente", error);
+    message("[data-dashboard-loading]", "Los cambios se guardaron. Quedaron imágenes pendientes de limpiar desde Textos y fotos.", true);
+  }
+}
+
+scanButton?.addEventListener("click", async () => {
+  if (imageOptimizationBusy || maintenanceScanBusy) return;
+  maintenanceScanBusy = true;
+  scanButton.disabled = true;
+  try {
+    imageOptimizationMessage("Revisando archivos y referencias...");
+    const [files, refs] = await Promise.all([listImageObjects(), readImageReferences({ ignoreRetired: true })]);
+    const orphaned = files.filter(file => !refs.has(file));
+    imageOptimizationMessage(`${orphaned.length} imágenes sin uso (${(orphaned.reduce((sum, file) => sum + file.size, 0) / 1000000).toFixed(2)} MB). ${files.length - orphaned.length} imágenes protegidas. ${refs.retired.length} referencias de categorías antiguas.`);
+  } catch (error) { imageOptimizationMessage("No se pudo completar la revisión: " + error.message, true); }
+  finally { maintenanceScanBusy = false; scanButton.disabled = false; }
+});
+
+orphanButton?.addEventListener("click", async () => {
+  if (imageOptimizationBusy || maintenanceScanBusy || !imageBackup) return;
+  if (!confirm("¿Eliminar definitivamente las imágenes sin uso que tienen respaldo verificado? Se conservan las imágenes de productos ocultos, promociones inactivas y pedidos.")) return;
+  imageOptimizationBusy = true;
+  backupButton.disabled = true;
+  optimizeButton.disabled = true;
+  orphanButton.disabled = true;
+  if (scanButton) scanButton.disabled = true;
+  const backup = imageBackup;
+  let deleted = 0, retiredDeleted = 0, saved = 0;
+  try {
+    const [files, refs] = await Promise.all([listImageObjects(), readImageReferences({ ignoreRetired: true })]);
+    const backed = new Map(backup.files.map(file => [imageKey(file), file]));
+    const current = new Map(files.map(file => [imageKey(file), file]));
+    const verifiedBackups = new Set();
+    const verifyBackup = async file => {
+      const old = backed.get(imageKey(file));
+      if (!old || file.size !== old.size || file.updatedAt !== old.updatedAt) return false;
+      const handle = await backup.folders[file.bucket].getFileHandle(file.name);
+      const original = await handle.getFile();
+      const digest = await crypto.subtle.digest("SHA-256", await original.arrayBuffer());
+      const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+      if (hash !== old.sha256) throw new Error("El respaldo no coincide: " + file.name);
+      verifiedBackups.add(imageKey(file));
+      return true;
+    };
+    const candidates = files.filter(file => !refs.has(file) && Date.parse(file.createdAt) < Date.now() - 86400000);
+    // Verify all eligible backups before any removal.
+    for (const file of candidates) await verifyBackup(file);
+    // Remove only the explicitly identified legacy keys, whose files are backed up or already absent.
+    for (const row of refs.retired) {
+      const file = managedImageFromUrl(row.value);
+      const actual = file && current.get(imageKey(file));
+      if (!file || (actual && !verifiedBackups.has(imageKey(file)) && !await verifyBackup(actual))) continue;
+      const { data, error } = await supabase.from("site_content").delete().eq("key", row.key).eq("value", row.value).select("key");
+      if (error) throw error;
+      retiredDeleted += data?.length || 0;
+    }
+    for (const bucket of ["products", "site"]) {
+      const eligible = candidates.filter(file => file.bucket === bucket && verifiedBackups.has(imageKey(file)));
+      for (let i = 0; i < eligible.length; i += 20) {
+        imageOptimizationMessage(`Limpiando imágenes de ${bucket} · ${deleted} eliminadas.`);
+        const [snapshot, freshRefs] = await Promise.all([listImageObjects(), readImageReferences()]);
+        const latest = new Map(snapshot.map(file => [imageKey(file), file]));
+        const batch = eligible.slice(i, i + 20).filter(file => {
+          const currentFile = latest.get(imageKey(file));
+          return currentFile && currentFile.size === file.size && currentFile.updatedAt === file.updatedAt && !freshRefs.has(file);
+        });
+        if (!batch.length) continue;
+        if (!document.body.hasAttribute("data-admin-authenticated")) throw new Error("Se cerró la sesión.");
+        const { error } = await supabase.storage.from(bucket).remove(batch.map(file => file.name));
+        if (error) throw error;
+        const after = new Set((await listImageObjects()).map(imageKey));
+        for (const file of batch) {
+          if (after.has(imageKey(file))) throw new Error("No se pudo confirmar la eliminación de " + file.name);
+          deleted++;
+          saved += file.size;
+        }
+      }
+    }
+    const [remaining, liveRefs] = await Promise.all([listImageObjects(), readImageReferences()]);
+    const pending = remaining.filter(file => !liveRefs.has(file)).length;
+    imageOptimizationMessage(`Eliminadas: ${deleted} imágenes (${(saved / 1000000).toFixed(2)} MB) y ${retiredDeleted} referencias antiguas. Pendientes sin uso: ${pending}. Respaldo conservado; ya podés optimizar las fotos restantes.`);
+  } catch (error) {
+    imageOptimizationMessage(`Limpieza detenida: ${deleted} imágenes eliminadas. El respaldo sigue intacto. ${error.message}`, true);
+  } finally {
+    imageOptimizationBusy = false;
+    backupButton.disabled = false;
+    optimizeButton.disabled = false;
+    orphanButton.disabled = false;
+    if (scanButton) scanButton.disabled = false;
+  }
+});
+
 async function copyToFolder(folder, name, blob) {
   const handle = await folder.getFileHandle(name, { create: true });
   const writer = await handle.createWritable();
@@ -705,7 +889,7 @@ async function copyToFolder(folder, name, blob) {
   return Array.from(new Uint8Array(hashA), byte => byte.toString(16).padStart(2, "0")).join("");
 }
 backupButton?.addEventListener("click", async () => {
-  if (imageOptimizationBusy) return;
+  if (imageOptimizationBusy || maintenanceScanBusy) return;
   if (!window.showDirectoryPicker) {
     imageOptimizationMessage("Abrí el panel en Chrome o Edge de escritorio para guardar una carpeta de respaldo.", true);
     return;
@@ -714,6 +898,7 @@ backupButton?.addEventListener("click", async () => {
   imageBackup = null;
   backupButton.disabled = true;
   optimizeButton.disabled = true;
+  if (orphanButton) orphanButton.disabled = true;
   try {
     const parent = await window.showDirectoryPicker({ mode: "readwrite" });
     const name = "Pandora-Dup-originales-" + new Date().toISOString().replace(/[:.]/g, "-");
@@ -735,6 +920,7 @@ backupButton?.addEventListener("click", async () => {
     await copyToFolder(root, "manifest.json", new Blob([JSON.stringify(files, null, 2)], { type: "application/json" }));
     imageBackup = { files, folders, name };
     optimizeButton.disabled = false;
+    if (orphanButton) orphanButton.disabled = false;
     imageOptimizationMessage(`Respaldo verificado: ${files.length} imágenes en ${name}. Revisá la carpeta antes de continuar.`);
   } catch (error) {
     imageOptimizationMessage(error.name === "AbortError" ? "Se canceló el respaldo." : "Respaldo incompleto: " + error.message, true);
@@ -744,21 +930,23 @@ backupButton?.addEventListener("click", async () => {
   }
 });
 optimizeButton?.addEventListener("click", async () => {
-  if (imageOptimizationBusy || !imageBackup) return;
+  if (imageOptimizationBusy || maintenanceScanBusy || !imageBackup) return;
   if (!confirm("¿Confirmás que guardaste el respaldo? Se reemplazarán únicamente las imágenes que puedan reducirse, conservando nombre, formato y enlace.")) return;
   imageOptimizationBusy = true;
   backupButton.disabled = true;
   optimizeButton.disabled = true;
   const backup = imageBackup;
+  if (orphanButton) orphanButton.disabled = true;
   let saved = 0, optimized = 0, skipped = 0;
   try {
     const current = new Map((await listImageObjects()).map(file => [file.bucket + "/" + file.name, file]));
+    const imageRefs = await readImageReferences();
     for (let i = 0; i < backup.files.length; i++) {
       const file = backup.files[i];
       if (!document.body.hasAttribute("data-admin-authenticated")) throw new Error("Se cerró la sesión.");
       imageOptimizationMessage(`Optimizando ${i + 1}/${backup.files.length} · ${optimized} reemplazadas · ${(saved / 1000000).toFixed(1)} MB ahorrados.`);
       const latest = current.get(file.bucket + "/" + file.name);
-      if (!latest || latest.size !== file.size || latest.updatedAt !== file.updatedAt) { skipped++; continue; }
+      if (!latest || !imageRefs.has(file) || latest.size !== file.size || latest.updatedAt !== file.updatedAt) { skipped++; continue; }
       const handle = await backup.folders[file.bucket].getFileHandle(file.name);
       const original = await handle.getFile();
       const digest = await crypto.subtle.digest("SHA-256", await original.arrayBuffer());
@@ -1091,9 +1279,11 @@ $("[data-component-list]").addEventListener("click", event => {
 
 $("[data-product-form]").addEventListener("submit", async event => {
   event.preventDefault();
+  if (imageOptimizationBusy) return message("[data-product-message]", "Esperá a que termine el mantenimiento de imágenes.", true);
   message("[data-product-message]", "Guardando...");
   const form = event.currentTarget;
   const id = form.elements.id.value;
+  const previousImages = productImageUrls(products.find(product => String(product.id) === String(id)));
   try {
     if (!form.elements.category.value ||
         !categories.some(category => category.id === form.elements.category.value)) {
@@ -1154,19 +1344,23 @@ $("[data-product-form]").addEventListener("submit", async event => {
     await loadProducts();
     localStorage.setItem("pandoraProductsUpdatedAt", String(Date.now()));
     closeProduct();
+    await cleanupPreviousImages(previousImages, [imageUrl, ...galleryUrls]);
   } catch (error) {
     message("[data-product-message]", error.message, true);
   }
 });
 
 $("[data-delete-product]").addEventListener("click", async () => {
+  if (imageOptimizationBusy) return message("[data-product-message]", "Esperá a que termine el mantenimiento de imágenes.", true);
   const id = Number($("[data-product-form]").elements.id.value);
   if (!id || !confirm("¿Querés eliminar este producto definitivamente?")) return;
+  const previousImages = productImageUrls(products.find(product => Number(product.id) === id));
   const { error } = await supabase.from("products").delete().eq("id", id);
   if (error) return message("[data-product-message]", error.message, true);
   await loadProducts();
   localStorage.setItem("pandoraProductsUpdatedAt", String(Date.now()));
   closeProduct();
+  await cleanupPreviousImages(previousImages);
 });
 
 $("[data-add-promotion-requirement]").addEventListener("click", () => {
@@ -1282,11 +1476,16 @@ document.querySelectorAll("[data-content-section-form]").forEach(form => {
       messageElement.textContent = text;
       messageElement.classList.toggle("error", isError);
     };
+    if (imageOptimizationBusy) return sectionMessage("Esperá a que termine el mantenimiento de imágenes.", true);
     sectionMessage("Guardando...");
+    const previousImages = [];
 
     if (form.matches("[data-image-settings-form]")) {
       const imageKeys = ["hero_image","editorial_main_image","editorial_small_image"];
       try {
+        const { data: previous, error: previousError } = await supabase.from("site_content").select("key,value").in("key", imageKeys);
+        if (previousError) throw previousError;
+        previousImages.push(...(previous || []).map(row => row.value));
         for (const key of imageKeys) {
           const input = form.elements[`${key}_file`];
           const file = editedImages.get(input) || input.files[0];
@@ -1305,6 +1504,7 @@ document.querySelectorAll("[data-content-section-form]").forEach(form => {
       .map(element => ({ key: element.name, value: element.value.trim() }));
     const { error } = await supabase.from("site_content").upsert(records);
     sectionMessage(error ? error.message : "Cambios guardados.", Boolean(error));
+    if (!error) await cleanupPreviousImages(previousImages, records.map(row => row.value));
   });
 });
 
