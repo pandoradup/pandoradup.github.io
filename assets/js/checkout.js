@@ -29,14 +29,10 @@ function groupCart(items) {
   }, {}));
 }
 
-const { cardPrice, cardMoney, creditMethod } = window.PaymentPrices;
-
 let groupedItems = groupCart(cart);
 let promotions = window.PromotionEngine.parse(localStorage.getItem("pandoraPromotions"));
 let promotionPricing = window.PromotionEngine.calculate(cart, cart, promotions);
-let subtotal = promotionPricing.total;
 let selectedPayment = "";
-let total = subtotal;
 
 function renderSummary() {
   document.querySelector("[data-summary-items]").innerHTML = groupedItems.map(item => `
@@ -47,7 +43,7 @@ function renderSummary() {
     </article>
   `).join("");
   document.querySelector("[data-subtotal]").textContent = money(promotionPricing.subtotal);
-  document.querySelector("[data-total]").textContent = selectedPayment === creditMethod ? cardMoney.format(total) : money(total);
+  document.querySelector("[data-total]").textContent = money(promotionPricing.total);
   const promotionSummary = document.querySelector("[data-promotion-summary]");
   promotionSummary.classList.toggle("hidden", promotionPricing.applications.length === 0);
   promotionSummary.innerHTML = promotionPricing.applications.map(application =>
@@ -57,8 +53,6 @@ function renderSummary() {
 
 function updatePayment(payment) {
   selectedPayment = payment || "";
-  total = selectedPayment === creditMethod ? cardPrice(subtotal) : subtotal;
-  document.querySelector("[data-total]").textContent = selectedPayment === creditMethod ? cardMoney.format(total) : money(total);
 }
 
 function syncPaymentAvailability(delivery) {
@@ -110,7 +104,7 @@ ${promotionLines}
 
 Subtotal productos: ${money(promotionPricing.subtotal)}
 Descuento promociones: -${money(promotionPricing.discount)}
-TOTAL: ${selectedPayment === creditMethod ? cardMoney.format(total) : money(total)}
+TOTAL: ${money(promotionPricing.total)}
 Entrega: ${deliveryDetails}
 Forma de pago: ${selectedPayment}
 ${notesLine}`;
@@ -146,8 +140,6 @@ async function saveOrder(form, orderNumber) {
   }
   promotions = window.PromotionEngine.parse(promotionSetting?.value);
   promotionPricing = window.PromotionEngine.calculate(cart, currentProducts || [], promotions);
-  subtotal = promotionPricing.total;
-  updatePayment(selectedPayment);
   renderSummary();
   const delivery = form.get("delivery");
   const { error } = await client.from("orders").insert({
@@ -164,7 +156,7 @@ async function saveOrder(form, orderNumber) {
     notes: form.get("notes") || null,
     subtotal: promotionPricing.subtotal,
     discount: promotionPricing.discount,
-    total,
+    total: promotionPricing.total,
     items: groupedItems.map(item => ({
       id: item.id,
       name: item.name,

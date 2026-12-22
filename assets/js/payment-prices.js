@@ -1,20 +1,10 @@
+// Compatibility only for previously cached storefront/checkout scripts.
 window.PaymentPrices = (() => {
   const creditMethod = "Tarjeta de crédito";
   const cardMoney = new Intl.NumberFormat("es-AR", {
-    style: "currency",
-    currency: "ARS",
-    minimumFractionDigits: 2
+    style: "currency", currency: "ARS", minimumFractionDigits: 0, maximumFractionDigits: 2
   });
-
-  function cardPrice(basePrice) {
-    return Math.round(Number(basePrice) / (1 - 0.046 * 1.21) * 100) / 100;
-  }
-
-  function priceMarkup(basePrice, formatBase) {
-    return `<span class="payment-prices">
-      <span>${formatBase(basePrice)} <small>Ef./Transf.</small></span>
-    </span>`;
-  }
-
+  const cardPrice = basePrice => Number(basePrice);
+  const priceMarkup = (basePrice, formatBase) => formatBase(basePrice);
   return { cardPrice, cardMoney, creditMethod, priceMarkup };
 })();

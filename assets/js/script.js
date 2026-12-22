@@ -185,7 +185,7 @@ function renderPromotionShowcase() {
       ${promotion.image_url ? `<img class="promotion-card-image" loading="lazy" decoding="async" src="${escapeHtml(promotion.image_url)}" alt="">` : ""}
       <h3>${escapeHtml(promotion.name)}</h3>
       <p>Agregá ${joinPromotionRequirements(promotion.requirements.map(promotionRequirementText))}.</p>
-      <strong>${promotion.type === "gift" ? `${escapeHtml(promotion.gift)} de regalo` : window.PaymentPrices.priceMarkup(promotion.price, money)}</strong>
+      <strong>${promotion.type === "gift" ? `${escapeHtml(promotion.gift)} de regalo` : money(promotion.price)}</strong>
       <a href="#productos">ELEGIR PRODUCTOS <span>→</span></a>
     </article>`).join("");
 }
@@ -282,7 +282,7 @@ function renderProducts() {
       </div>
       <div class="product-info" data-product-open="${product.id}">
         <h3>${escapeHtml(product.name)}</h3>
-        <div class="product-price">${window.PaymentPrices.priceMarkup(product.price, money)}</div>
+        <div class="product-price">${money(product.price)}</div>
       </div>
     </article>`;
   }).join("");
@@ -313,8 +313,7 @@ function openProductDetail(product) {
   document.querySelector("[data-product-detail-image]").alt = product.name;
   document.querySelector("[data-product-detail-name]").textContent = product.name;
   document.querySelector("[data-product-detail-category]").textContent = product.category;
-  document.querySelector("[data-product-detail-price]").innerHTML =
-    `${window.PaymentPrices.priceMarkup(product.price, money)}`;
+  document.querySelector("[data-product-detail-price]").textContent = money(product.price);
   const stock = productAvailableStock(product);
   document.querySelector("[data-product-detail-stock]").textContent = stock === 0 ? "Sin stock" : "";
   const sizeField = document.querySelector("[data-product-size-field]");
