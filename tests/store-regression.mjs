@@ -76,3 +76,44 @@ vm.runInContext(client.slice(client.indexOf('let clientPromise')).replace('expor
 const clients=await Promise.all([vm.runInContext('createSupabaseClient()',clientContext),vm.runInContext('createSupabaseClient()',clientContext)]);
 assert.equal(creations,1);assert.equal(clients[0],clients[1]);
 console.log('OK: descuentos, cantidades, exclusividad, datos dañados, guardado fallido y conexión compartida.');
+
+// Egress safeguards: throttled refresh, forced invalidation and no DOM rebuild when unchanged.
+const stockSource=read('assets/js/script.js');
+const fetchAvailability=stockSource.match(/async function refreshProductAvailability\([^]*?\n\}/)[0];
+let clock=100000, fetches=0, renders=0, promoUpdates=0, catalog=[{id:'a',stock:1}];
+const stockCtx=vm.createContext({Date:{now:()=>clock}, Map, JSON, Promise, normalizeStoreProduct:p=>p, mergeSizeStock:()=>({}), mixProducts:p=>p, renderProducts:()=>renders++, refreshPromotionAvailability:()=>promoUpdates++, document:{}, supabaseMock:{async rpc(){fetches++;return {data:catalog,error:null}},from(){return {async select(){return {data:[]}}}}}});
+vm.runInContext('let storeClient=supabaseMock, products=[], mixedProducts=[], detailProduct=null, productStockKnown=false, lastProductAvailabilityAt=0, availabilityRequest=null, forcedAvailabilityRequest=null; const STOCK_REFRESH_INTERVAL_MS=60000;'+fetchAvailability,stockCtx);
+await Promise.all([vm.runInContext('refreshProductAvailability()',stockCtx),vm.runInContext('refreshProductAvailability()',stockCtx)]);
+assert.equal(fetches,1);
+assert.equal(renders,1);
+clock+=1000;await vm.runInContext('refreshProductAvailability()',stockCtx);assert.equal(fetches,1);
+clock+=60000;await vm.runInContext('refreshProductAvailability()',stockCtx);assert.equal(fetches,2);assert.equal(renders,1);
+catalog=[{id:'a',stock:0}];await vm.runInContext('refreshProductAvailability({force:true})',stockCtx);assert.equal(fetches,3);assert.equal(renders,2);
+assert.equal(promoUpdates,3);
+assert(stockSource.includes('validate_cart_stock'));
+assert(read('assets/js/checkout.js').includes('validate_cart_stock'));
+
+// Oversized uploads cannot reach Storage even if compression fails.
+const adminSource=read('assets/js/admin.js');
+const uploadSource=adminSource.match(/async function uploadImage\([^]*?\n\}/)[0];
+let uploads=0, optimizedFile={size:149999,type:'image/webp'}, failCompression=false;
+const uploadCtx=vm.createContext({IMAGE_MIME_EXTENSIONS:{'image/webp':'webp','image/jpeg':'jpg'},MAX_UPLOAD_IMAGE_BYTES:150000,IMAGE_CACHE_SECONDS:604800,crypto:{randomUUID:()=> 'test'},console:{warn(){}},optimizeImage:async()=>{if(failCompression)throw Error('unsupported');return optimizedFile;},supabase:{storage:{from:()=>({upload:async(path,blob,options)=>{uploads++;assert(blob.size<=150000);assert.equal(options.cacheControl,'604800');return {error:null};},getPublicUrl:()=>({data:{publicUrl:'test-url'}})})}}});
+vm.runInContext(uploadSource,uploadCtx);
+await vm.runInContext('uploadImage({size:250000,type:"image/jpeg"})',uploadCtx);assert.equal(uploads,1);
+optimizedFile={size:150001,type:'image/webp'};
+await assert.rejects(vm.runInContext('uploadImage({size:250000,type:"image/jpeg"})',uploadCtx));
+failCompression=true;
+await assert.rejects(vm.runInContext('uploadImage({size:250000,type:"image/jpeg"})',uploadCtx));
+assert.equal(uploads,1);
+await vm.runInContext('uploadImage({size:100000,type:"image/jpeg"})',uploadCtx);assert.equal(uploads,2);
+
+// Cache-extension action reuploads the exact bytes at the existing path and does not alter references.
+const cacheSource=adminSource.match(/function imageCacheSeconds\([^]*?\n\}/)[0];
+const extendSource=adminSource.match(/async function extendImageCache\([^]*?\n\}/)[0];
+const sample=new Blob(['original bytes'],{type:'image/webp'});
+let cacheControl='max-age=3600',updates=0;
+const cacheCtx=vm.createContext({Blob, IMAGE_CACHE_SECONDS:604800,document:{body:{hasAttribute:()=>true}},cacheButton:{disabled:false},imageOptimizationMessage(){},verifyAdmin:async()=>{},listImageObjects:async()=>[{bucket:'products',name:'original.webp',size:sample.size,type:sample.type,cacheControl,updatedAt:'same'}],lookupImage:async()=>({updated_at:'same',metadata:{size:sample.size,mimetype:sample.type,cacheControl}}),supabase:{auth:{getUser:async()=>({data:{user:{id:'test'}}})},storage:{from:()=>({download:async()=>({data:sample,error:null}),update:async(name,blob,options)=>{assert.equal(name,'original.webp');assert.equal(await blob.text(),await sample.text());assert.equal(options.cacheControl,'604800');updates++;cacheControl='max-age=604800';return {error:null};}})}}});
+vm.runInContext('let imageOptimizationBusy=false, maintenanceScanBusy=false;'+cacheSource+'\n'+extendSource,cacheCtx);
+await vm.runInContext('extendImageCache()',cacheCtx);assert.equal(updates,1);
+await vm.runInContext('extendImageCache()',cacheCtx);assert.equal(updates,1);
+console.log('OK: consultas limitadas, stock validado, límite de 150 KB y caché extendida sin cambiar URLs.');

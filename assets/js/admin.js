@@ -600,6 +600,8 @@ function closeProduct() {
 }
 
 const IMAGE_MIME_EXTENSIONS = { "image/webp": "webp", "image/jpeg": "jpg", "image/png": "png" };
+const MAX_UPLOAD_IMAGE_BYTES = 150000;
+const IMAGE_CACHE_SECONDS = 604800;
 
 function encodeImage(canvas, type, quality) {
   return new Promise((resolve, reject) => canvas.toBlob(blob => {
@@ -609,7 +611,7 @@ function encodeImage(canvas, type, quality) {
 }
 
 async function optimizeImage(file, bucket, type = "image/webp") {
-  const target = 150000;
+  const target = MAX_UPLOAD_IMAGE_BYTES;
   if (file.size <= target && file.type === type) return file;
   const bitmap = await createImageBitmap(file);
   try {
@@ -648,14 +650,18 @@ async function uploadImage(file, bucket = "products") {
   try {
     optimized = await optimizeImage(file, bucket);
   } catch (error) {
-    // A browser without WebP support can still save the original safely.
-    console.warn("No se pudo optimizar la imagen; se conservará el archivo original.", error);
+    // Keep an original only if it already meets the strict upload limit.
+    if (file.size > MAX_UPLOAD_IMAGE_BYTES) throw new Error("No se pudo comprimir la imagen a 150 KB. Probá con otra más liviana o reducí su tamaño antes de subirla.");
+    console.warn("No se pudo convertir la imagen; se conservará el archivo original liviano.", error);
+  }
+  if (!optimized || optimized.size <= 0 || optimized.size > MAX_UPLOAD_IMAGE_BYTES) {
+    throw new Error("La imagen supera los 150 KB después de comprimirla. Elegí una más liviana o reducí sus dimensiones.");
   }
   const extension = IMAGE_MIME_EXTENSIONS[optimized.type];
   if (!extension) throw new Error("Formato de imagen no admitido.");
   const path = `${crypto.randomUUID()}.${extension}`;
   const { error } = await supabase.storage.from(bucket).upload(path, optimized, {
-    cacheControl: "604800",
+    cacheControl: String(IMAGE_CACHE_SECONDS),
     contentType: optimized.type,
     upsert: false
   });
@@ -686,7 +692,7 @@ async function listImageObjects() {
         const type = item.metadata?.mimetype;
         const size = Number(item.metadata?.size);
         if (!IMAGE_MIME_EXTENSIONS[type] || !Number.isSafeInteger(size) || size <= 0) continue;
-        result.push({ bucket, name: item.name, size, type, updatedAt: item.updated_at, createdAt: item.created_at });
+        result.push({ bucket, name: item.name, size, type, cacheControl: item.metadata?.cacheControl, updatedAt: item.updated_at, createdAt: item.created_at });
       }
       if (data.length < 100) break;
     }
@@ -700,6 +706,7 @@ const retiredImageKeys = new Set([
 ]);
 const orphanButton = $("[data-image-cleanup]");
 const scanButton = $("[data-image-scan]");
+const cacheButton = $("[data-image-extend-cache]");
 let maintenanceScanBusy = false;
 
 function imageKey(file) { return file.bucket + "/" + file.name; }
@@ -751,6 +758,75 @@ async function lookupImage(file) {
   if (error || !Array.isArray(data)) throw error || new Error("No se pudo verificar " + file.name);
   return data.find(item => item.name === file.name);
 }
+
+function imageCacheSeconds(value) {
+  const match = String(value ?? "").match(/(?:^|[,;]\s*)max-age\s*=\s*(\d+)/i) || String(value ?? "").match(/^(\d+)$/);
+  return match ? Number(match[1]) : null;
+}
+
+async function extendImageCache() {
+  if (imageOptimizationBusy || maintenanceScanBusy) return false;
+  imageOptimizationBusy = true;
+  cacheButton.disabled = true;
+  let updated = 0, skipped = 0;
+  try {
+    if (!document.body.hasAttribute("data-admin-authenticated")) throw new Error("Se cerró la sesión.");
+    const { data: auth, error: authError } = await supabase.auth.getUser();
+    if (authError || !auth?.user) throw authError || new Error("Se cerró la sesión.");
+    await verifyAdmin(auth.user);
+    const files = await listImageObjects();
+    const unknown = files.filter(file => imageCacheSeconds(file.cacheControl) === null).length;
+    const candidates = files.filter(file => {
+      const seconds = imageCacheSeconds(file.cacheControl);
+      return seconds !== null && seconds < IMAGE_CACHE_SECONDS;
+    });
+    if (!candidates.length) {
+      imageOptimizationMessage(unknown ? "No hay imágenes con caché corta conocida. Algunas no informan su duración." : "Las imágenes ya tienen una caché de siete días o más.");
+      return unknown === 0;
+    }
+    for (const file of candidates) {
+      if (!document.body.hasAttribute("data-admin-authenticated")) throw new Error("Se cerró la sesión.");
+      imageOptimizationMessage(`Ampliando caché: ${updated + skipped + 1}/${candidates.length}.`);
+      // Download the exact original; do not re-encode, rename, or edit references.
+      const bucket = supabase.storage.from(file.bucket);
+      const { data: original, error: downloadError } = await bucket.download(file.name);
+      if (downloadError || !original || original.size !== file.size) throw downloadError || new Error("La imagen cambió antes de actualizar la caché.");
+      const before = await lookupImage(file);
+      if (!before || before.updated_at !== file.updatedAt || Number(before.metadata?.size) !== file.size ||
+          before.metadata?.mimetype !== file.type || imageCacheSeconds(before.metadata?.cacheControl) !== imageCacheSeconds(file.cacheControl)) {
+        skipped++;
+        continue;
+      }
+      if (!document.body.hasAttribute("data-admin-authenticated")) throw new Error("Se cerró la sesión.");
+      const { error } = await bucket.update(file.name, new Blob([original], { type: file.type }), {
+        contentType: file.type, cacheControl: String(IMAGE_CACHE_SECONDS), upsert: false
+      });
+      if (error) throw error;
+      const after = await lookupImage(file);
+      if (!after || Number(after.metadata?.size) !== file.size || after.metadata?.mimetype !== file.type ||
+          imageCacheSeconds(after.metadata?.cacheControl) !== IMAGE_CACHE_SECONDS) {
+        throw new Error("No se pudo confirmar la caché de " + file.name);
+      }
+      updated++;
+    }
+    imageOptimizationMessage(`Caché de siete días aplicada a ${updated} imágenes. ${skipped ? skipped + " cambiaron durante la revisión; volvé a revisar si hace falta. " : ""}No se modificaron las imágenes ni sus enlaces.`);
+    return skipped === 0 && unknown === 0;
+  } catch (error) {
+    imageOptimizationMessage(`Caché actualizada en ${updated} imágenes. Proceso detenido: ${error.message}`, true);
+    return false;
+  } finally {
+    imageOptimizationBusy = false;
+    cacheButton.disabled = false;
+  }
+}
+
+// The approved one-time migration runs on the next successful admin login.
+const IMAGE_CACHE_MIGRATION_KEY = "pandoraImageCacheSevenDays20261227";
+async function runImageCacheMigration({ manual = false } = {}) {
+  if (!manual && localStorage.getItem(IMAGE_CACHE_MIGRATION_KEY) === "done") return;
+  if (await extendImageCache()) localStorage.setItem(IMAGE_CACHE_MIGRATION_KEY, "done");
+}
+cacheButton?.addEventListener("click", () => runImageCacheMigration({ manual: true }));
 
 async function deleteIfUnreferenced(file, expected = null) {
   const before = await lookupImage(file);
@@ -1409,6 +1485,7 @@ $("[data-login-form]").addEventListener("submit", async event => {
     showDashboard(data.user.email);
     loginForm.reset();
     await loadDashboardData();
+    runImageCacheMigration().catch(error => imageOptimizationMessage("No se pudo ampliar la caché automáticamente: " + error.message, true));
   } catch (adminError) {
     showLogin();
     message("[data-login-message]", adminError.message, true);

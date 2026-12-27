@@ -7,6 +7,10 @@ let detailProduct = null;
 let storeClient = null;
 let storeLoading = true;
 let productStockKnown = false;
+const STOCK_REFRESH_INTERVAL_MS = 60000;
+let lastProductAvailabilityAt = 0;
+let availabilityRequest = null;
+let forcedAvailabilityRequest = null;
 let promotions = [];
 let storeCategories = [];
 const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, character => ({
@@ -221,30 +225,57 @@ function normalizeStoreProduct(product) {
   };
 }
 
-async function refreshProductAvailability() {
+async function refreshProductAvailability({ force = false } = {}) {
   if (!storeClient) return;
-  const [{ data, error }, { data: sizeRows }] = await Promise.all([
-    storeClient.rpc("get_store_products"),
-    storeClient.from("products").select("id,size_stock")
-  ]);
-  if (error || !Array.isArray(data)) {
-    productStockKnown = false;
-    refreshPromotionAvailability();
-    return;
+  // Avoid duplicate reads on quick tab switches, double clicks and concurrent events.
+  // Checkout and add-to-cart still validate against the server; admin and order
+  // events explicitly bypass the interval.
+  if (availabilityRequest) {
+    if (!force) return availabilityRequest;
+    if (!forcedAvailabilityRequest) {
+      forcedAvailabilityRequest = availabilityRequest
+        .then(() => refreshProductAvailability({ force: true }))
+        .finally(() => { forcedAvailabilityRequest = null; });
+    }
+    return forcedAvailabilityRequest;
   }
-  const sizesById = new Map((sizeRows || []).map(row => [String(row.id), row.size_stock]));
-  products = (data || []).map(product => normalizeStoreProduct({
-    ...product,
-    size_stock: mergeSizeStock(product, sizesById.get(String(product.id)))
-  }));
-  productStockKnown = true;
-  mixedProducts = mixProducts(products);
-  renderProducts();
-  refreshPromotionAvailability();
-  if (detailProduct) {
-    const updatedDetail = products.find(product => product.id === detailProduct.id);
-    if (updatedDetail) openProductDetail(updatedDetail);
-  }
+  const interval = productStockKnown ? STOCK_REFRESH_INTERVAL_MS : 10000;
+  if (!force && Date.now() - lastProductAvailabilityAt < interval) return;
+
+  lastProductAvailabilityAt = Date.now();
+  availabilityRequest = (async () => {
+    try {
+      const [{ data, error }, { data: sizeRows }] = await Promise.all([
+        storeClient.rpc("get_store_products"),
+        storeClient.from("products").select("id,size_stock")
+      ]);
+      if (error || !Array.isArray(data)) throw error || new Error("No se pudo consultar el stock.");
+      const sizesById = new Map((sizeRows || []).map(row => [String(row.id), row.size_stock]));
+      const nextProducts = data.map(product => normalizeStoreProduct({
+        ...product,
+        size_stock: mergeSizeStock(product, sizesById.get(String(product.id)))
+      }));
+      // Keep the existing DOM, scroll positions, photo URLs and carousel selection
+      // if the API returned exactly the same catalog.
+      const changed = JSON.stringify(nextProducts) !== JSON.stringify(products);
+      products = nextProducts;
+      productStockKnown = true;
+      if (changed) {
+        mixedProducts = mixProducts(products);
+        renderProducts();
+        if (detailProduct) {
+          const updatedDetail = products.find(product => product.id === detailProduct.id);
+          if (updatedDetail) openProductDetail(updatedDetail);
+          else closeProductDetail();
+        }
+      }
+    } catch (error) {
+      productStockKnown = false;
+    } finally {
+      refreshPromotionAvailability();
+    }
+  })().finally(() => { availabilityRequest = null; });
+  return availabilityRequest;
 }
 
 async function refreshPublicMenu() {
@@ -447,6 +478,7 @@ async function loadStoreData() {
       }
       return result;
     });
+    lastProductAvailabilityAt = Date.now();
     const storeRequest = Promise.all([
       client.rpc("get_store_products"),
       client.from("products").select("id,size_stock"),
@@ -469,6 +501,7 @@ async function loadStoreData() {
     }
     productStockKnown = !productsError && Array.isArray(remoteProducts);
     if (productStockKnown) {
+      lastProductAvailabilityAt = Date.now();
       const sizesById = new Map((sizeRows || []).map(row => [String(row.id), row.size_stock]));
       products = remoteProducts.map(product => normalizeStoreProduct({
         ...product,
@@ -830,12 +863,12 @@ document.querySelector("[data-search-input]").addEventListener("keydown", event 
 });
 window.addEventListener("storage", event => {
   if (event.key === "pandoraMenuUpdatedAt") refreshPublicMenu();
-  if (event.key === "pandoraProductsUpdatedAt") refreshProductAvailability();
+  if (event.key === "pandoraProductsUpdatedAt") refreshProductAvailability({ force: true });
   if (event.key === "pandoraPromotionsUpdatedAt") loadStoreData();
   if (event.key === "pandoraCart" && event.newValue === null) {
     cart = [];
     updateCart();
-    refreshProductAvailability();
+    refreshProductAvailability({ force: true });
   }
 });
 window.addEventListener("focus", async () => {
