@@ -6,6 +6,7 @@ let cart = [];
 let detailProduct = null;
 let storeClient = null;
 let storeLoading = true;
+let productStockKnown = false;
 let promotions = [];
 let storeCategories = [];
 const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, character => ({
@@ -176,6 +177,22 @@ function joinPromotionRequirements(requirements) {
   return `${requirements.slice(0, -1).join(", ")} y ${requirements.at(-1)}`;
 }
 
+function promotionAvailabilityMarkup(promotion) {
+  if (!productStockKnown) return '<span class="promotion-stock-status unknown">STOCK NO DISPONIBLE</span>';
+  return window.PromotionEngine.hasStock(promotion, products, productAvailableStock)
+    ? '<a href="#productos">ELEGIR PRODUCTOS <span>→</span></a>'
+    : '<span class="promotion-stock-status">SIN STOCK</span>';
+}
+
+function refreshPromotionAvailability() {
+  document.querySelectorAll("[data-promotion-availability]").forEach(element => {
+    const promotion = promotions.find(item => String(item.id) === element.dataset.promotionAvailability);
+    if (!promotion) return;
+    const markup = promotionAvailabilityMarkup(promotion);
+    if (element.innerHTML !== markup) element.innerHTML = markup;
+  });
+}
+
 function renderPromotionShowcase() {
   const activePromotions = promotions.filter(promotion => window.PromotionEngine.isActive(promotion));
   const section = document.querySelector("[data-promotions-section]");
@@ -186,7 +203,7 @@ function renderPromotionShowcase() {
       <h3>${escapeHtml(promotion.name)}</h3>
       <p>Agregá ${joinPromotionRequirements(promotion.requirements.map(promotionRequirementText))}.</p>
       <strong>${promotion.type === "gift" ? `${escapeHtml(promotion.gift)} de regalo` : money(promotion.price)}</strong>
-      <a href="#productos">ELEGIR PRODUCTOS <span>→</span></a>
+      <div class="promotion-card-action" data-promotion-availability="${escapeHtml(promotion.id)}">${promotionAvailabilityMarkup(promotion)}</div>
     </article>`).join("");
 }
 
@@ -210,14 +227,20 @@ async function refreshProductAvailability() {
     storeClient.rpc("get_store_products"),
     storeClient.from("products").select("id,size_stock")
   ]);
-  if (error) return;
+  if (error || !Array.isArray(data)) {
+    productStockKnown = false;
+    refreshPromotionAvailability();
+    return;
+  }
   const sizesById = new Map((sizeRows || []).map(row => [String(row.id), row.size_stock]));
   products = (data || []).map(product => normalizeStoreProduct({
     ...product,
     size_stock: mergeSizeStock(product, sizesById.get(String(product.id)))
   }));
+  productStockKnown = true;
   mixedProducts = mixProducts(products);
   renderProducts();
+  refreshPromotionAvailability();
   if (detailProduct) {
     const updatedDetail = products.find(product => product.id === detailProduct.id);
     if (updatedDetail) openProductDetail(updatedDetail);
@@ -444,7 +467,8 @@ async function loadStoreData() {
     if (productsError && contentError && categoriesError) {
       throw new Error("El servicio de la tienda no está disponible.");
     }
-    if (!productsError && Array.isArray(remoteProducts)) {
+    productStockKnown = !productsError && Array.isArray(remoteProducts);
+    if (productStockKnown) {
       const sizesById = new Map((sizeRows || []).map(row => [String(row.id), row.size_stock]));
       products = remoteProducts.map(product => normalizeStoreProduct({
         ...product,
@@ -459,11 +483,11 @@ async function loadStoreData() {
       : {};
     promotions = window.PromotionEngine.parse(contentValues.promotions_config);
     localStorage.setItem("pandoraPromotions", JSON.stringify(promotions));
-    renderPromotionShowcase();
     if (!categoriesError) {
       storeCategories = categories || [];
       renderMainMenu();
     }
+    renderPromotionShowcase();
     if (!categoriesError) {
       const categoryNames = categories.map(category => category.name.toLocaleLowerCase("es-AR"));
       document.querySelector("[data-search-input]").placeholder =

@@ -103,7 +103,10 @@ h1 em, h2 em { font-weight: 400; color: #8f726a; }
 .promotion-card h3 { margin: 0 0 16px; font-size: clamp(25px, 2.5vw, 38px); line-height: 1.08; }
 .promotion-card > p:not(.eyebrow) { margin: 0 0 24px; color: #726d65; font-size: 12px; line-height: 1.6; }
 .promotion-card > strong { margin-top: auto; font-size: 24px; font-weight: 500; }
-.promotion-card a { margin-top: 20px; padding-bottom: 5px; color: var(--ink); border-bottom: 1px solid; font-size: 9px; letter-spacing: 1px; text-decoration: none; }
+.promotion-card-action { margin-top: 20px; width: 100%; }
+.promotion-card a { display: inline-block; padding-bottom: 5px; color: var(--ink); border-bottom: 1px solid; font-size: 9px; letter-spacing: 1px; text-decoration: none; }
+.promotion-stock-status { display: inline-block; max-width: 100%; padding: 7px 11px; background: #8b2b35; color: #fff; font-size: 10px; font-weight: 700; letter-spacing: .12em; line-height: 1.35; }
+.promotion-stock-status.unknown { background: #726d65; }
 .product-card { position: relative; }
 .product-card [data-product-open] { cursor: pointer; }
 .product-image { aspect-ratio: .78; overflow: hidden; position: relative; background: var(--cream); }

@@ -31,6 +31,62 @@
     return false;
   }
 
+  // Check whether a complete promotion can be assembled from distinct available units.
+  // Flow allocation allows overlapping requirements without counting a unit twice.
+  function hasStock(promotion, products, availableStock = product => product.available_stock ?? product.stock) {
+    const requirements = promotion.requirements || [];
+    if (!requirements.length) return false;
+    const quantities = requirements.map(requirement => Number(requirement.quantity));
+    if (quantities.some(quantity => !Number.isSafeInteger(quantity) || quantity <= 0)) return false;
+    const required = quantities.reduce((sum, quantity) => sum + quantity, 0);
+    if (!Number.isSafeInteger(required)) return false;
+    const inventory = products
+      .filter(product => product.published !== false)
+      .map(product => ({ product, stock: Math.min(required, Math.max(0, Math.floor(Number(availableStock(product)) || 0))) }))
+      .filter(item => item.stock > 0);
+    if (inventory.reduce((sum, item) => sum + item.stock, 0) < required) return false;
+
+    // Source -> requirements -> matching products -> sink.
+    const firstProduct = 1 + requirements.length;
+    const sink = firstProduct + inventory.length;
+    const edges = Array.from({ length: sink + 1 }, () => []);
+    function connect(from, to, capacity) {
+      edges[from].push({ to, capacity, reverse: edges[to].length });
+      edges[to].push({ to: from, capacity: 0, reverse: edges[from].length - 1 });
+    }
+    requirements.forEach((requirement, index) => {
+      connect(0, index + 1, quantities[index]);
+      inventory.forEach(({ product, stock }, productIndex) => {
+        if (matches(product, requirement)) connect(index + 1, firstProduct + productIndex, Math.min(quantities[index], stock));
+      });
+    });
+    inventory.forEach(({ stock }, index) => connect(firstProduct + index, sink, stock));
+
+    let allocated = 0;
+    while (allocated < required) {
+      const previous = Array(edges.length).fill(null);
+      previous[0] = { from: -1 };
+      const queue = [0];
+      for (let i = 0; i < queue.length && !previous[sink]; i++) {
+        for (const edge of edges[queue[i]]) {
+          if (edge.capacity <= 0 || previous[edge.to]) continue;
+          previous[edge.to] = { from: queue[i], edge };
+          queue.push(edge.to);
+        }
+      }
+      if (!previous[sink]) return false;
+      let amount = required - allocated;
+      for (let at = sink; at !== 0; at = previous[at].from) amount = Math.min(amount, previous[at].edge.capacity);
+      for (let at = sink; at !== 0; at = previous[at].from) {
+        const { edge } = previous[at];
+        edge.capacity -= amount;
+        edges[at][edge.reverse].capacity += amount;
+      }
+      allocated += amount;
+    }
+    return true;
+  }
+
   function allocate(promotion, state, productList) {
     const next = [...state];
     const allocated = [];
@@ -147,5 +203,5 @@
     return { subtotal, discount: plan.discount, total: subtotal - plan.discount, applications: grouped };
   }
 
-  window.PromotionEngine = { parse, calculate, isActive };
+  window.PromotionEngine = { parse, calculate, isActive, hasStock };
 })();
